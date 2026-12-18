@@ -8,6 +8,7 @@ export function Login({ selectedRole, onSelectRole }) {
       mode="login"
       title="Welcome back"
       subtitle="Select your role and sign in to coordinate winter relief."
+      selectedRole={selectedRole}
     >
       <RoleSelector selectedRole={selectedRole} onSelectRole={onSelectRole} />
       <LoginForm selectedRole={selectedRole} />

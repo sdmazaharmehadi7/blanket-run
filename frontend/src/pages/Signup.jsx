@@ -8,6 +8,7 @@ export function Signup({ selectedRole, onSelectRole }) {
       mode="signup"
       title="Join Blanket Run"
       subtitle="Choose how you want to help and create your relief account."
+      selectedRole={selectedRole}
     >
       <RoleSelector selectedRole={selectedRole} onSelectRole={onSelectRole} />
       <SignupForm selectedRole={selectedRole} />

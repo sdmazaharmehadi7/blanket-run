@@ -1,107 +1,104 @@
 import { Link } from 'react-router-dom'
-import { Snowflake } from 'lucide-react'
-import { BrandMark, MissionShowcase } from '../branding/MissionShowcase'
+import { Check } from 'lucide-react'
+import { MissionShowcase } from '../branding/MissionShowcase'
+import { TopNav } from '../layout/TopNav'
+import { getRoleMeta } from '../../utils/roles'
 
-export function AuthLayout({ mode, title, subtitle, children }) {
+export function AuthLayout({ mode, title, subtitle, selectedRole, children }) {
   const isLogin = mode === 'login'
+  const roleMeta = getRoleMeta(selectedRole)
 
   return (
-    <div className="min-h-screen w-full bg-[#F8F9FC] lg:grid lg:h-screen lg:grid-cols-12 lg:overflow-hidden">
-      {/* Left Side: Hero Showcase */}
-      <aside className="hidden lg:order-1 lg:col-span-6 lg:block lg:h-full xl:col-span-7">
-        <div className="h-full">
+    <div
+      className={`relative z-10 flex flex-col ${
+        isLogin ? 'min-h-screen lg:h-screen lg:overflow-hidden' : 'min-h-screen'
+      }`}
+    >
+      <TopNav />
+
+      <div className="mx-auto grid w-full max-w-[1320px] flex-1 grid-cols-1 items-start gap-6 px-5 py-3 sm:px-8 lg:grid-cols-12 lg:items-center lg:gap-8 lg:py-4">
+        {/* Left Side: Winter Hacks Light Icy-Sky Hero */}
+        <div className="lg:col-span-7">
           <MissionShowcase />
         </div>
-      </aside>
 
-      {/* Right Side: Authentication Panel */}
-      <main
-        className={`flex min-h-screen flex-col justify-between bg-white lg:order-2 lg:col-span-6 lg:h-full lg:min-h-0 xl:col-span-5 ${
-          isLogin ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
-        }`}
-      >
-        {/* Compact Mobile / Tablet Brand Header & Mission Banner */}
-        <div
-          className="px-5 py-5 text-[#F8F9FC] lg:hidden"
-          style={{
-            background:
-              'linear-gradient(135deg, #101827 0%, #1B153B 60%, #2D1854 100%)',
-          }}
-        >
-          <div className="mx-auto flex max-w-md items-center justify-between">
-            <BrandMark size="sm" dark />
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#8057D6]/40 bg-[#8057D6]/20 px-2.5 py-1 text-[11px] font-medium text-[#F5B85B]">
-              <Snowflake className="h-3 w-3" />
-              Winter Relief
-            </span>
-          </div>
-          <p className="mx-auto mt-3 max-w-md text-xs leading-relaxed text-slate-200">
-            One act of kindness.{' '}
-            <span className="font-semibold text-[#F5B85B]">
-              A warmer tomorrow.
-            </span>{' '}
-            From a donor&apos;s hands to a shelter&apos;s doorstep.
-          </p>
-        </div>
-
-        {/* Form Container */}
-        <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col justify-center px-5 py-6 sm:px-7 lg:py-5">
-          {/* Desktop Brand Mark */}
-          <div className="mb-4 hidden lg:block">
-            <BrandMark />
-          </div>
-
-          {/* Login / Signup Navigation Tabs */}
+        {/* Right Side: Frosted Glass Authentication Card */}
+        <div className="lg:col-span-5">
           <div
-            className="mb-4 grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-100/80 p-1"
-            role="tablist"
-            aria-label="Authentication mode"
+            data-snow
+            className="wh-glass-strong relative mx-auto w-full max-w-[520px] rounded-2xl"
           >
-            <Link
-              to="/login"
-              role="tab"
-              aria-selected={isLogin}
-              className={`rounded-lg py-2 text-center text-sm font-semibold transition-all ${
-                isLogin
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Sign In
-            </Link>
-            <Link
-              to="/signup"
-              role="tab"
-              aria-selected={!isLogin}
-              className={`rounded-lg py-2 text-center text-sm font-semibold transition-all ${
-                !isLogin
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Create Account
-            </Link>
-          </div>
+            {/* Green Status Banner Strip (Winter Hacks style) */}
+            <div className="font-winter-mono flex items-center gap-2 rounded-t-2xl bg-[var(--wh-success-bg)] px-5 py-2 text-[11px] font-semibold tracking-wider text-[var(--wh-success-text)] uppercase">
+              <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+              <span>You can now coordinate relief</span>
+            </div>
 
-          {/* Heading */}
-          <div className="mb-4">
-            <h2 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              {title}
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>
-          </div>
+            <div className="p-4 sm:p-6">
+              {/* Dashed Mono Tag + Mode Tabs */}
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <span className="font-winter-mono inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[var(--wh-border-ice)] bg-blue-50/80 px-2.5 py-1 text-[11px] font-semibold tracking-wider text-[#1e3a8a] uppercase">
+                  ROLE · {roleMeta.label}
+                </span>
+                <span className="font-winter-mono text-[11px] tracking-wider text-[var(--wh-ink-muted)] uppercase">
+                  WINTER 2026
+                </span>
+              </div>
 
-          {/* Active Form Content */}
-          <div key={mode} className="animate-fade-slide">
-            {children}
+              {/* Login / Signup Navigation Tabs */}
+              <div
+                className="mb-4 grid grid-cols-2 rounded-xl border border-[var(--wh-border-ice)] bg-white/65 p-1"
+                role="tablist"
+                aria-label="Authentication mode"
+              >
+                <Link
+                  to="/login"
+                  role="tab"
+                  aria-selected={isLogin}
+                  className={`font-winter-mono rounded-lg py-2 text-center text-xs font-semibold tracking-wider uppercase transition-all ${
+                    isLogin
+                      ? 'wh-btn-primary'
+                      : 'text-[var(--wh-ink-secondary)] hover:text-[var(--wh-ink-primary)]'
+                  }`}
+                >
+                  Sign In
+                </Link>
+                <Link
+                  to="/signup"
+                  role="tab"
+                  aria-selected={!isLogin}
+                  className={`font-winter-mono rounded-lg py-2 text-center text-xs font-semibold tracking-wider uppercase transition-all ${
+                    !isLogin
+                      ? 'wh-btn-primary'
+                      : 'text-[var(--wh-ink-secondary)] hover:text-[var(--wh-ink-primary)]'
+                  }`}
+                >
+                  Create Account
+                </Link>
+              </div>
+
+              {/* Heading */}
+              <div className="mb-4">
+                <h2 className="font-winter-display text-xl font-extrabold text-[var(--wh-ink-primary)] sm:text-2xl">
+                  {title}
+                </h2>
+                <p className="mt-1 text-sm text-[var(--wh-ink-secondary)]">
+                  {subtitle}
+                </p>
+              </div>
+
+              {/* Active Form Content */}
+              <div key={mode} className="animate-fade-slide">
+                {children}
+              </div>
+            </div>
           </div>
         </div>
+      </div>
 
-        {/* Subtle Footer */}
-        <footer className="border-t border-slate-100 px-6 py-3 text-center text-xs text-slate-400">
-          Blanket Run • Winter Relief Coordination Platform
-        </footer>
-      </main>
+      <footer className="font-winter-mono relative z-10 px-6 py-2.5 text-center text-[10.5px] tracking-wider text-[var(--wh-ink-muted)] uppercase">
+        Blanket Run · Winter Relief Coordination Platform
+      </footer>
     </div>
   )
 }

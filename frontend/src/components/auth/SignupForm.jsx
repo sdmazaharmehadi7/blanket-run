@@ -1,19 +1,23 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
   ArrowRight,
   Building2,
   CheckCircle2,
   Hash,
+  KeyRound,
+  Loader2,
   Lock,
   Mail,
   MapPin,
   Phone,
+  RefreshCw,
   User,
 } from 'lucide-react'
+import { useAuth } from '../../auth/useAuth'
+import { getRoleMeta, toBackendRole } from '../../utils/roles'
 import { FormField } from './FormField'
-import { getRoleMeta } from '../../utils/roles'
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -33,11 +37,38 @@ const INITIAL_VALUES = {
   availability: '',
 }
 
+function mapSignupError(err) {
+  const code = err?.name || err?.code || ''
+  if (code === 'UsernameExistsException') {
+    return 'An account with this email already exists. Try signing in instead.'
+  }
+  if (code === 'InvalidPasswordException') {
+    return 'Password must meet Cognito requirements (8+ chars, uppercase, lowercase, number, and symbol).'
+  }
+  if (code === 'CodeMismatchException') {
+    return 'Invalid verification code. Please check your inbox and try again.'
+  }
+  if (code === 'ExpiredCodeException') {
+    return 'Verification code expired. Click "Resend code" to get a new one.'
+  }
+  return err?.message || 'Unable to complete registration. Please try again.'
+}
+
 export function SignupForm({ selectedRole }) {
   const roleMeta = getRoleMeta(selectedRole)
+  const { signup, confirmEmail, resendCode } = useAuth()
+  const navigate = useNavigate()
+
   const [formData, setFormData] = useState(INITIAL_VALUES)
   const [errors, setErrors] = useState({})
   const [feedback, setFeedback] = useState(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  // Email verification step state
+  const [step, setStep] = useState('register') // 'register' | 'verify'
+  const [pendingEmail, setPendingEmail] = useState('')
+  const [verificationCode, setVerificationCode] = useState('')
+  const [isResending, setIsResending] = useState(false)
 
   const handleChange = (e) => {
     const { name, value } = e.target
@@ -63,10 +94,8 @@ export function SignupForm({ selectedRole }) {
       if (!formData.orgAddress.trim()) {
         nextErrors.orgAddress = 'Organization address is required.'
       }
-    } else {
-      if (!formData.fullName.trim()) {
-        nextErrors.fullName = 'Full name is required.'
-      }
+    } else if (!formData.fullName.trim()) {
+      nextErrors.fullName = 'Full name is required.'
     }
 
     if (!email) {
@@ -117,7 +146,7 @@ export function SignupForm({ selectedRole }) {
     return Object.keys(nextErrors).length === 0
   }
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
     if (!validate()) {
       setFeedback({
@@ -127,10 +156,181 @@ export function SignupForm({ selectedRole }) {
       return
     }
 
-    setFeedback({
-      type: 'success',
-      text: `Frontend validation passed for ${roleMeta.label} registration (${formData.email.trim()}). Backend account creation is not connected yet.`,
-    })
+    setIsSubmitting(true)
+    setFeedback(null)
+    try {
+      const cleanEmail = formData.email.trim().toLowerCase()
+      const displayName =
+        selectedRole === 'ngo'
+          ? formData.orgName.trim()
+          : formData.fullName.trim()
+
+      const res = await signup({
+        email: cleanEmail,
+        password: formData.password,
+        fullName: displayName,
+        role: toBackendRole(selectedRole),
+      })
+
+      setPendingEmail(cleanEmail)
+      if (res?.isSignUpComplete) {
+        setFeedback({
+          type: 'success',
+          text: 'Account created! Redirecting to sign in...',
+        })
+        setTimeout(() => navigate('/login'), 1200)
+      } else {
+        setStep('verify')
+        setFeedback({
+          type: 'success',
+          text: `Verification code sent to ${cleanEmail}. Enter the 6-digit code from your email to confirm your account.`,
+        })
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: mapSignupError(err),
+      })
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleConfirm = async (e) => {
+    e.preventDefault()
+    if (!verificationCode.trim()) {
+      setFeedback({
+        type: 'error',
+        text: 'Please enter the verification code sent to your email.',
+      })
+      return
+    }
+
+    setIsSubmitting(true)
+    setFeedback(null)
+    try {
+      await confirmEmail({
+        email: pendingEmail,
+        code: verificationCode,
+      })
+      setFeedback({
+        type: 'success',
+        text:
+          selectedRole === 'ngo'
+            ? 'Email verified! Your NGO profile is created with PENDING_VERIFICATION status. You can now sign in.'
+            : 'Email verified! Your profile has been created. Redirecting to sign in...',
+      })
+      setTimeout(() => {
+        navigate('/login', {
+          state: { verifiedEmail: pendingEmail },
+        })
+      }, 1500)
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: mapSignupError(err),
+      })
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleResend = async () => {
+    if (!pendingEmail || isResending) return
+    setIsResending(true)
+    setFeedback(null)
+    try {
+      await resendCode(pendingEmail)
+      setFeedback({
+        type: 'success',
+        text: `A new verification code was sent to ${pendingEmail}.`,
+      })
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: mapSignupError(err),
+      })
+    } finally {
+      setIsResending(false)
+    }
+  }
+
+  if (step === 'verify') {
+    return (
+      <form onSubmit={handleConfirm} noValidate className="space-y-4">
+        {feedback && (
+          <div
+            role="status"
+            className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs font-medium ${
+              feedback.type === 'error'
+                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            {feedback.type === 'error' ? (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+        )}
+
+        <div className="rounded-xl border border-[var(--wh-border-ice)] bg-blue-50/70 px-3.5 py-2.5 text-xs text-[var(--wh-ink-secondary)]">
+          Confirming email for{' '}
+          <span className="font-semibold text-[var(--wh-ink-primary)]">
+            {pendingEmail}
+          </span>{' '}
+          ({roleMeta.label})
+        </div>
+
+        <FormField
+          id="verify-code"
+          name="verificationCode"
+          label="Verification code"
+          value={verificationCode}
+          onChange={(e) => {
+            setVerificationCode(e.target.value)
+            if (feedback) setFeedback(null)
+          }}
+          placeholder="Enter 6-digit code"
+          autoComplete="one-time-code"
+          icon={KeyRound}
+        />
+
+        <button
+          type="submit"
+          disabled={isSubmitting}
+          className="wh-btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-blue-600/35 disabled:opacity-60"
+        >
+          {isSubmitting ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4" />
+          )}
+          <span>{isSubmitting ? 'Verifying...' : 'Verify email & continue'}</span>
+        </button>
+
+        <div className="flex items-center justify-between pt-1 text-xs">
+          <button
+            type="button"
+            onClick={handleResend}
+            disabled={isResending}
+            className="inline-flex items-center gap-1.5 font-semibold text-[#1d4ed8] hover:text-[#1e40af] disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isResending ? 'animate-spin' : ''}`} />
+            {isResending ? 'Sending...' : 'Resend code'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setStep('register')}
+            className="font-medium text-[var(--wh-ink-muted)] hover:text-[var(--wh-ink-primary)]"
+          >
+            Back to registration
+          </button>
+        </div>
+      </form>
+    )
   }
 
   return (
@@ -186,7 +386,7 @@ export function SignupForm({ selectedRole }) {
                 label="Contact phone number"
                 value={formData.phone}
                 onChange={handleChange}
-                placeholder="+1 (555) 234-5678"
+                placeholder="+61 400 000 000"
                 icon={Phone}
                 error={errors.phone}
               />
@@ -239,7 +439,7 @@ export function SignupForm({ selectedRole }) {
                 label="Phone number"
                 value={formData.phone}
                 onChange={handleChange}
-                placeholder="+1 (555) 234-5678"
+                placeholder="+61 400 000 000"
                 autoComplete="tel"
                 icon={Phone}
                 error={errors.phone}
@@ -257,7 +457,7 @@ export function SignupForm({ selectedRole }) {
             label="Password"
             value={formData.password}
             onChange={handleChange}
-            placeholder="Min. 8 characters"
+            placeholder="Min. 8 chars (Aa1!)"
             autoComplete="new-password"
             icon={Lock}
             error={errors.password}
@@ -285,7 +485,7 @@ export function SignupForm({ selectedRole }) {
               label="City"
               value={formData.city}
               onChange={handleChange}
-              placeholder="e.g., Seattle"
+              placeholder="e.g., Sydney"
               icon={MapPin}
               error={errors.city}
             />
@@ -311,7 +511,7 @@ export function SignupForm({ selectedRole }) {
                 label="City"
                 value={formData.city}
                 onChange={handleChange}
-                placeholder="e.g., Seattle"
+                placeholder="e.g., Sydney"
                 icon={MapPin}
                 error={errors.city}
               />
@@ -348,7 +548,7 @@ export function SignupForm({ selectedRole }) {
               label="City"
               value={formData.city}
               onChange={handleChange}
-              placeholder="e.g., Seattle"
+              placeholder="e.g., Sydney"
               icon={MapPin}
               error={errors.city}
             />
@@ -381,17 +581,24 @@ export function SignupForm({ selectedRole }) {
 
       <button
         type="submit"
-        className="mt-1 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-all hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/20 active:scale-[0.99]"
+        disabled={isSubmitting}
+        className="wh-btn-primary mt-1 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-blue-600/35 active:scale-[0.99] disabled:opacity-60"
       >
-        <span>Register as {roleMeta.label}</span>
-        <ArrowRight className="h-4 w-4" />
+        {isSubmitting ? (
+          <Loader2 className="h-4 w-4 animate-spin" />
+        ) : (
+          <ArrowRight className="h-4 w-4" />
+        )}
+        <span>
+          {isSubmitting ? 'Creating account...' : `Register as ${roleMeta.label}`}
+        </span>
       </button>
 
-      <p className="pt-1 text-center text-xs text-slate-500">
+      <p className="pt-1 text-center text-xs text-[var(--wh-ink-secondary)]">
         Already have an account?{' '}
         <Link
           to="/login"
-          className="font-semibold text-blue-600 transition-colors hover:text-blue-700"
+          className="font-semibold text-[#1d4ed8] transition-colors hover:text-[#1e40af]"
         >
           Sign in instead
         </Link>

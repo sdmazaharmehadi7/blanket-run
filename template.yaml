@@ -1,0 +1,133 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Blanket Run - Authentication & User Profile Foundation (HTTP API + Lambda + DynamoDB)
+
+Parameters:
+  ExistingCognitoUserPoolId:
+    Type: String
+    Default: ap-southeast-2_yIYYSsFOh
+    Description: Existing Amazon Cognito User Pool ID
+  ExistingCognitoClientId:
+    Type: String
+    Default: 1t5439m1jhdpkbdjpp7ru3hft2
+    Description: Existing Amazon Cognito App Client ID (BlanketRun-Web)
+  AllowedCorsOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Frontend origin allowed for CORS
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    Timeout: 10
+    MemorySize: 256
+    CodeUri: backend/
+    Environment:
+      Variables:
+        USERS_TABLE_NAME: !Ref BlanketRunUsersTable
+
+Resources:
+  BlanketRunUsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: BlanketRun-Users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+
+  BlanketRunHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedCorsOrigin
+        AllowMethods:
+          - GET
+          - PATCH
+          - OPTIONS
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+      Auth:
+        DefaultAuthorizer: CognitoJwtAuthorizer
+        Authorizers:
+          CognitoJwtAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${ExistingCognitoUserPoolId}
+              audience:
+                - !Ref ExistingCognitoClientId
+
+  GetMeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.me.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+      Events:
+        GetMeRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /me
+            Method: GET
+
+  UpdateProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.update_profile.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:UpdateItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+      Events:
+        UpdateProfileRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /me/profile
+            Method: PATCH
+
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.post_confirmation.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:GetItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+
+  PostConfirmationInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PostConfirmationFunction
+      Action: lambda:InvokeFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${ExistingCognitoUserPoolId}
+
+Outputs:
+  ApiBaseUrl:
+    Description: API Gateway HTTP API Base URL (set as VITE_API_BASE_URL)
+    Value: !Sub https://${BlanketRunHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  UsersTableName:
+    Description: DynamoDB Users Table Name
+    Value: !Ref BlanketRunUsersTable
+  PostConfirmationFunctionArn:
+    Description: Lambda ARN to attach as Cognito Post Confirmation trigger
+    Value: !GetAtt PostConfirmationFunction.Arn

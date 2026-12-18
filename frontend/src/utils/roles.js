@@ -33,3 +33,26 @@ export const ROLES = [
 export function getRoleMeta(roleId) {
   return ROLES.find((r) => r.id === roleId) || ROLES[0]
 }
+
+export function toBackendRole(uiRole) {
+  const normalized = String(uiRole || '').toUpperCase()
+  if (normalized === 'NGO' || normalized === 'VOLUNTEER') return normalized
+  return 'DONOR'
+}
+
+export function getDashboardPathForProfile(profile) {
+  if (!profile) return '/login'
+  const role = String(profile.role || '').toUpperCase()
+  const status = String(profile.status || '').toUpperCase()
+
+  if (role === 'NGO') {
+    return status === 'ACTIVE' ? '/dashboard/ngo' : '/ngo/pending'
+  }
+  if (role === 'VOLUNTEER' && status === 'ACTIVE') {
+    return '/dashboard/volunteer'
+  }
+  if (role === 'DONOR' && status === 'ACTIVE') {
+    return '/dashboard/donor'
+  }
+  return '/account/pending-review'
+}
