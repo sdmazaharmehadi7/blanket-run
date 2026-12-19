@@ -47,6 +47,13 @@ export function fetchMyProfile() {
   return apiRequest('/me', { method: 'GET' })
 }
 
+export function initializeMyProfile(payload = {}) {
+  return apiRequest('/me/initialize', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
 export function updateMyProfile(payload) {
   return apiRequest('/me/profile', {
     method: 'PATCH',

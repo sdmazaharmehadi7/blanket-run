@@ -7,7 +7,10 @@ import { PixelSnowflakeDecor } from './components/snow/PixelSnowflakeDecor'
 import { Login } from './pages/Login'
 import { ProfilePage } from './pages/ProfilePage'
 import { Signup } from './pages/Signup'
+import { AdminDashboard } from './pages/admin/AdminDashboard'
+import { AdminLogin } from './pages/admin/AdminLogin'
 import { DonorDashboard } from './pages/dashboards/DonorDashboard'
+import { MyDonationsPage } from './pages/donor/MyDonationsPage'
 import { NgoDashboard } from './pages/dashboards/NgoDashboard'
 import { PendingVerification } from './pages/dashboards/PendingVerification'
 import { VolunteerDashboard } from './pages/dashboards/VolunteerDashboard'
@@ -55,10 +58,34 @@ export function App() {
             }
           />
           <Route
+            path="/admin/login"
+            element={
+              <PublicAuthRoute>
+                <AdminLogin />
+              </PublicAuthRoute>
+            }
+          />
+          <Route
+            path="/admin/dashboard"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <AdminDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/dashboard/donor"
             element={
               <ProtectedRoute allowedRoles={['DONOR']}>
                 <DonorDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/donor/donations"
+            element={
+              <ProtectedRoute allowedRoles={['DONOR']}>
+                <MyDonationsPage />
               </ProtectedRoute>
             }
           />

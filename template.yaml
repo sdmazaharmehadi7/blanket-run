@@ -23,14 +23,18 @@ Globals:
       - arm64
     Timeout: 10
     MemorySize: 256
-    CodeUri: backend/
+    CodeUri: backend/src/
     Environment:
       Variables:
         USERS_TABLE_NAME: !Ref BlanketRunUsersTable
+        DONATIONS_TABLE_NAME: !Ref BlanketRunDonationsTable
+        PHOTOS_BUCKET_NAME: !Ref BlanketRunPhotosBucket
 
 Resources:
   BlanketRunUsersTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       TableName: BlanketRun-Users
       BillingMode: PAY_PER_REQUEST
@@ -41,6 +45,78 @@ Resources:
         - AttributeName: userId
           KeyType: HASH
 
+  BlanketRunDonationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: BlanketRun-Donations
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: donationId
+          AttributeType: S
+        - AttributeName: donorId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: city
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+      KeySchema:
+        - AttributeName: donationId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: donorId-createdAt-index
+          KeySchema:
+            - AttributeName: donorId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: city-status-index
+          KeySchema:
+            - AttributeName: city
+              KeyType: HASH
+            - AttributeName: status
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  BlanketRunPhotosBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Ref AllowedCorsOrigin
+            AllowedMethods:
+              - PUT
+              - GET
+            AllowedHeaders:
+              - Content-Type
+            MaxAge: 300
+
   BlanketRunHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -50,6 +126,7 @@ Resources:
           - !Ref AllowedCorsOrigin
         AllowMethods:
           - GET
+          - POST
           - PATCH
           - OPTIONS
         AllowHeaders:
@@ -83,6 +160,26 @@ Resources:
             Path: /me
             Method: GET
 
+  InitializeProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.initialize_profile.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+      Events:
+        InitializeProfileRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /me/initialize
+            Method: POST
+
   UpdateProfileFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -100,6 +197,115 @@ Resources:
             ApiId: !Ref BlanketRunHttpApi
             Path: /me/profile
             Method: PATCH
+
+  AdminNgosFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.admin_ngos.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Scan
+                - dynamodb:UpdateItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+      Events:
+        ListNgosRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /admin/ngos
+            Method: GET
+        ApproveNgoRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /admin/ngos/{ngoUserId}/approve
+            Method: POST
+        RejectNgoRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /admin/ngos/{ngoUserId}/reject
+            Method: POST
+
+  DonationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.donations.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt BlanketRunDonationsTable.Arn
+                - !Sub ${BlanketRunDonationsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub ${BlanketRunPhotosBucket.Arn}/donations/*
+      Events:
+        CreateDonationRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations
+            Method: POST
+        ListDonationsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations
+            Method: GET
+        GetDonationRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/{donationId}
+            Method: GET
+        UpdateDonationRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/{donationId}
+            Method: PATCH
+        CancelDonationRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/{donationId}/cancel
+            Method: POST
+
+  DonationUploadsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.donation_uploads.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub ${BlanketRunPhotosBucket.Arn}/donations/*
+      Events:
+        DonationUploadUrlRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/upload-url
+            Method: POST
 
   PostConfirmationFunction:
     Type: AWS::Serverless::Function
@@ -131,3 +337,9 @@ Outputs:
   PostConfirmationFunctionArn:
     Description: Lambda ARN to attach as Cognito Post Confirmation trigger
     Value: !GetAtt PostConfirmationFunction.Arn
+  DonationsTableName:
+    Description: DynamoDB Donations Table Name
+    Value: !Ref BlanketRunDonationsTable
+  PhotosBucketName:
+    Description: Private S3 Bucket for Donation Photos
+    Value: !Ref BlanketRunPhotosBucket

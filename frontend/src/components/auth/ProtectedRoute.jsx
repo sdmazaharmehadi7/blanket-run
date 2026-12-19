@@ -42,10 +42,12 @@ export function ProtectedRoute({
     return <Navigate to="/ngo/pending" replace />
   }
 
-  if (allowedRoles) {
-    if (!allowedRoles.includes(userRole) || userStatus !== 'ACTIVE') {
-      return <Navigate to={getDashboardPathForProfile(profile)} replace />
-    }
+  if (allowedRoles && !allowedRoles.includes(userRole)) {
+    return <Navigate to={getDashboardPathForProfile(profile)} replace />
+  }
+
+  if (userStatus !== 'ACTIVE' && !allowPendingNgo && !allowPendingReview) {
+    return <Navigate to={getDashboardPathForProfile(profile)} replace />
   }
 
   return children

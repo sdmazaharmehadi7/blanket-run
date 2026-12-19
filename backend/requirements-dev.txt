@@ -1,0 +1,3 @@
+# Local development and unit testing dependencies
+boto3>=1.35.0
+pytest>=8.0.0

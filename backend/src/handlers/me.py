@@ -1,5 +1,8 @@
+import logging
 from services.users_repo import get_user_by_id
 from utils.http import get_verified_sub, json_response
+
+logger = logging.getLogger(__name__)
 
 
 def lambda_handler(event, context, table=None):
@@ -8,7 +11,15 @@ def lambda_handler(event, context, table=None):
     if not user_id:
         return json_response(401, {"code": "UNAUTHORIZED", "message": "Missing verified identity."})
 
-    profile = get_user_by_id(user_id, table=table)
+    try:
+        profile = get_user_by_id(user_id, table=table)
+    except Exception:
+        logger.exception("Failed to fetch user profile.")
+        return json_response(
+            500,
+            {"code": "INTERNAL_ERROR", "message": "An unexpected error occurred."},
+        )
+
     if not profile:
         return json_response(
             404,

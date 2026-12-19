@@ -1,0 +1,2 @@
+# Runtime-only third-party packages for AWS Lambda (boto3 is provided by Python 3.12 Lambda runtime)
+# See requirements-dev.txt for local testing dependencies.

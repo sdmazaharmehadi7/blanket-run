@@ -15,7 +15,7 @@ import {
   getDashboardPathForProfile,
   toBackendRole,
 } from '../../utils/roles'
-import { useAuth } from '../../auth/useAuth'
+import { AUTH_STATES, useAuth } from '../../auth/useAuth'
 import { getRoleMeta } from '../../utils/roles'
 import { FormField } from './FormField'
 
@@ -23,6 +23,9 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function mapLoginError(err) {
   const code = err?.name || err?.code || ''
+  if (code === 'UserAlreadyAuthenticatedException') {
+    return 'An active session was already found. Please sign out first or try signing in again.'
+  }
   if (code === 'NotAuthorizedException') {
     return 'Incorrect email or password. Please try again.'
   }
@@ -45,6 +48,14 @@ export function LoginForm({ selectedRole }) {
   const roleMeta = getRoleMeta(selectedRole)
   const {
     login,
+    logout,
+    authState,
+    hasCognitoUser,
+    isAuthenticated,
+    isLoading,
+    sessionError,
+    refreshProfile,
+    reloadSession,
     confirmEmail,
     resendCode,
     startPasswordReset,
@@ -117,24 +128,17 @@ export function LoginForm({ selectedRole }) {
     setIsSubmitting(true)
     setFeedback(null)
     try {
+      const expectedRole = toBackendRole(selectedRole)
       const profile = await login({
         email: formData.email,
         password: formData.password,
+        expectedRole,
       })
-
-      const expectedRole = toBackendRole(selectedRole)
-      const actualRole = String(profile?.role || '').toUpperCase()
-      const destination = getDashboardPathForProfile(profile)
-
-      if (actualRole && actualRole !== expectedRole) {
-        setFeedback({
-          type: 'info',
-          text: `Your account is registered as ${actualRole}. Redirecting you to your ${actualRole} workspace.`,
-        })
-        setTimeout(() => navigate(destination, { replace: true }), 1100)
+      if (!profile) {
         return
       }
 
+      const destination = getDashboardPathForProfile(profile)
       navigate(destination, { replace: true })
     } catch (err) {
       if (
@@ -379,6 +383,55 @@ export function LoginForm({ selectedRole }) {
 
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
+      {!isLoading &&
+        !isSubmitting &&
+        hasCognitoUser &&
+        !isAuthenticated &&
+        (authState === AUTH_STATES.PROFILE_MISSING ||
+          authState === AUTH_STATES.PROFILE_ERROR) && (
+        <div
+          role="status"
+          className={`space-y-2 rounded-xl border px-3.5 py-3 text-xs ${
+            authState === AUTH_STATES.PROFILE_MISSING
+              ? 'border-sky-200 bg-sky-50 text-sky-950'
+              : 'border-amber-200 bg-amber-50 text-amber-900'
+          }`}
+        >
+          <p className="font-semibold">
+            {authState === AUTH_STATES.PROFILE_MISSING
+              ? 'Account setup incomplete'
+              : 'Temporary connection issue'}
+          </p>
+          <p className="leading-relaxed">
+            {sessionError ||
+              (authState === AUTH_STATES.PROFILE_MISSING
+                ? 'Your Cognito account is verified, but your Blanket Run profile record has not been initialized yet.'
+                : 'Your session is active, but we could not reach the profile service. Please retry.')}
+          </p>
+          <div className="flex flex-wrap gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={
+                authState === AUTH_STATES.PROFILE_MISSING
+                  ? refreshProfile
+                  : reloadSession
+              }
+              className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-900 ring-1 ring-slate-300 hover:bg-slate-50"
+            >
+              {authState === AUTH_STATES.PROFILE_MISSING
+                ? 'Initialize profile'
+                : 'Retry connection'}
+            </button>
+            <button
+              type="button"
+              onClick={logout}
+              className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+            >
+              Sign out &amp; switch account
+            </button>
+          </div>
+        </div>
+      )}
       {feedbackBanner}
 
       <FormField

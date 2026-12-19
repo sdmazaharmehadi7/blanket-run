@@ -1,12 +1,14 @@
+import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Check, LogOut, ShieldAlert, User } from 'lucide-react'
+import { AlertCircle, Check, Loader2, LogOut, ShieldAlert, User } from 'lucide-react'
 import { useAuth } from '../../auth/useAuth'
 import { getDashboardPathForProfile } from '../../utils/roles'
 import { BrandMark } from '../branding/MissionShowcase'
 import { SnowControls } from '../snow/SnowControls'
 
 export function DashboardShell({ title, subtitle, children }) {
-  const { profile, logout } = useAuth()
+  const { profile, logout, isLoggingOut } = useAuth()
+  const [logoutError, setLogoutError] = useState('')
   const navigate = useNavigate()
   const { pathname } = useLocation()
 
@@ -15,7 +17,12 @@ export function DashboardShell({ title, subtitle, children }) {
   const dashboardPath = getDashboardPathForProfile(profile)
 
   const handleLogout = async () => {
-    await logout()
+    setLogoutError('')
+    const res = await logout()
+    if (res?.ok === false) {
+      setLogoutError(res.error || 'Unable to sign out. Please try again.')
+      return
+    }
     navigate('/login', { replace: true })
   }
 
@@ -37,6 +44,18 @@ export function DashboardShell({ title, subtitle, children }) {
             >
               Overview
             </Link>
+            {profile?.role === 'DONOR' && (
+              <Link
+                to="/donor/donations"
+                className={`font-winter-mono text-xs tracking-wider uppercase transition-colors ${
+                  pathname === '/donor/donations'
+                    ? 'font-semibold text-[var(--wh-ink-primary)]'
+                    : 'text-[var(--wh-ink-muted)] hover:text-[var(--wh-ink-primary)]'
+                }`}
+              >
+                My Donations
+              </Link>
+            )}
             <Link
               to="/profile"
               className={`font-winter-mono inline-flex items-center gap-1.5 text-xs tracking-wider uppercase transition-colors ${
@@ -55,16 +74,30 @@ export function DashboardShell({ title, subtitle, children }) {
           <SnowControls />
           <button
             type="button"
+            disabled={isLoggingOut}
             onClick={handleLogout}
-            className="font-winter-mono inline-flex items-center gap-1.5 rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white"
+            className="font-winter-mono inline-flex items-center gap-1.5 rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white disabled:opacity-60"
           >
-            <LogOut className="h-3 w-3 text-[#1d4ed8]" />
-            Sign out
+            {isLoggingOut ? (
+              <Loader2 className="h-3 w-3 animate-spin text-[#1d4ed8]" />
+            ) : (
+              <LogOut className="h-3 w-3 text-[#1d4ed8]" />
+            )}
+            {isLoggingOut ? 'Signing out...' : 'Sign out'}
           </button>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-[1320px] flex-1 px-5 py-6 sm:px-8">
+        {logoutError && (
+          <div
+            role="alert"
+            className="mb-4 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{logoutError}</span>
+          </div>
+        )}
         <div
           data-snow
           className="wh-glass-strong mb-6 rounded-2xl"

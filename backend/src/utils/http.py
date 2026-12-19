@@ -1,5 +1,12 @@
 import base64
 import json
+from decimal import Decimal
+
+
+def _json_default(obj):
+    if isinstance(obj, Decimal):
+        return int(obj) if obj == obj.to_integral_value() else float(obj)
+    raise TypeError(f"Object of type {obj.__class__.__name__} is not JSON serializable")
 
 
 def json_response(status_code: int, body: dict) -> dict:
@@ -9,7 +16,7 @@ def json_response(status_code: int, body: dict) -> dict:
         "headers": {
             "Content-Type": "application/json",
         },
-        "body": json.dumps(body),
+        "body": json.dumps(body, default=_json_default),
     }
 
 

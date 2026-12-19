@@ -165,11 +165,31 @@ export function SignupForm({ selectedRole }) {
           ? formData.orgName.trim()
           : formData.fullName.trim()
 
+      const profileDetails = {
+        fullName: displayName,
+        phone: formData.phone.trim(),
+        city: formData.city.trim(),
+        address:
+          selectedRole === 'donor'
+            ? formData.pickupAddress.trim()
+            : selectedRole === 'ngo'
+              ? formData.orgAddress.trim()
+              : '',
+        contactPerson:
+          selectedRole === 'ngo' ? formData.contactPerson.trim() : '',
+        orgRegId: selectedRole === 'ngo' ? formData.orgRegId.trim() : '',
+        transportAvailability:
+          selectedRole === 'volunteer' ? formData.transportAvailability : '',
+        availability:
+          selectedRole === 'volunteer' ? formData.availability : '',
+      }
+
       const res = await signup({
         email: cleanEmail,
         password: formData.password,
         fullName: displayName,
         role: toBackendRole(selectedRole),
+        profileDetails,
       })
 
       setPendingEmail(cleanEmail)

@@ -20,6 +20,8 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.local_data/
+backend/.local_data/
 
 # AWS SAM / Deployment
 .aws-sam/

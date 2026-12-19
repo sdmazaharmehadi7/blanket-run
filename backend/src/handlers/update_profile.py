@@ -1,4 +1,5 @@
 import json
+import logging
 from services.users_repo import (
     ForbiddenFieldError,
     ValidationError,
@@ -6,6 +7,8 @@ from services.users_repo import (
     update_user_profile,
 )
 from utils.http import get_verified_sub, json_response, parse_json_body
+
+logger = logging.getLogger(__name__)
 
 
 def lambda_handler(event, context, table=None):
@@ -32,4 +35,8 @@ def lambda_handler(event, context, table=None):
                 404,
                 {"code": "PROFILE_NOT_FOUND", "message": "User profile not found."},
             )
-        raise
+        logger.exception("Failed to update user profile.")
+        return json_response(
+            500,
+            {"code": "INTERNAL_ERROR", "message": "An unexpected error occurred."},
+        )

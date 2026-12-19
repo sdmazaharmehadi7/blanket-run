@@ -36,6 +36,7 @@ export function getRoleMeta(roleId) {
 
 export function toBackendRole(uiRole) {
   const normalized = String(uiRole || '').toUpperCase()
+  if (normalized === 'ADMIN') return 'ADMIN'
   if (normalized === 'NGO' || normalized === 'VOLUNTEER') return normalized
   return 'DONOR'
 }
@@ -45,6 +46,9 @@ export function getDashboardPathForProfile(profile) {
   const role = String(profile.role || '').toUpperCase()
   const status = String(profile.status || '').toUpperCase()
 
+  if (role === 'ADMIN' && status === 'ACTIVE') {
+    return '/admin/dashboard'
+  }
   if (role === 'NGO') {
     return status === 'ACTIVE' ? '/dashboard/ngo' : '/ngo/pending'
   }
@@ -55,4 +59,32 @@ export function getDashboardPathForProfile(profile) {
     return '/dashboard/donor'
   }
   return '/account/pending-review'
+}
+
+export function validateSelectedRole(selectedRole, backendRole) {
+  const actual = String(backendRole || '').toUpperCase()
+  const expected = toBackendRole(selectedRole)
+
+  if (expected === 'ADMIN') {
+    if (actual !== 'ADMIN') {
+      return {
+        ok: false,
+        actualRole: actual || 'UNASSIGNED',
+        message: `This account is registered as ${actual || 'UNASSIGNED'}. Administrator access is required.`,
+      }
+    }
+    return { ok: true, message: '' }
+  }
+
+  if (!actual || actual === 'UNASSIGNED') {
+    return { ok: true, message: '' }
+  }
+  if (expected !== actual) {
+    return {
+      ok: false,
+      actualRole: actual,
+      message: `This account is registered as ${actual}. Please select ${actual} to sign in.`,
+    }
+  }
+  return { ok: true, message: '' }
 }
