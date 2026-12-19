@@ -37,9 +37,9 @@ function getDashboardPathForProfile(profile) {
   const role = String(profile.role || '').toUpperCase()
   const status = String(profile.status || '').toUpperCase()
   if (role === 'NGO') {
-    return status === 'ACTIVE' ? '/dashboard/ngo' : '/ngo/pending'
+    return status === 'ACTIVE' ? '/ngo' : '/ngo/pending'
   }
-  if (role === 'VOLUNTEER' && status === 'ACTIVE') return '/dashboard/volunteer'
+  if (role === 'VOLUNTEER' && status === 'ACTIVE') return '/volunteer'
   if (role === 'DONOR' && status === 'ACTIVE') return '/dashboard/donor'
   return '/account/pending-review'
 }
@@ -88,7 +88,7 @@ test('role-based dashboard routing enforces NGO pending verification and restric
   )
   assert.equal(
     getDashboardPathForProfile({ role: 'VOLUNTEER', status: 'ACTIVE' }),
-    '/dashboard/volunteer',
+    '/volunteer',
   )
   assert.equal(
     getDashboardPathForProfile({ role: 'NGO', status: 'PENDING_VERIFICATION' }),
@@ -96,7 +96,7 @@ test('role-based dashboard routing enforces NGO pending verification and restric
   )
   assert.equal(
     getDashboardPathForProfile({ role: 'NGO', status: 'ACTIVE' }),
-    '/dashboard/ngo',
+    '/ngo',
   )
   assert.equal(
     getDashboardPathForProfile({ role: 'UNASSIGNED', status: 'PENDING_REVIEW' }),

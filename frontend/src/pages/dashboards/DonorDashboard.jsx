@@ -9,14 +9,17 @@ import {
   Plus,
   Truck,
 } from 'lucide-react'
+import { fetchMyAllocations } from '../../api/allocationsApi'
 import { fetchDonorDonations } from '../../api/donationsApi'
 import { useAuth } from '../../auth/useAuth'
 import { DashboardShell } from '../../components/dashboard/DashboardShell'
 import { DonationForm } from '../../components/donations/DonationForm'
+import { DonorLifecyclePanel } from '../../components/donations/DonorLifecyclePanel'
 
 export function DonorDashboard() {
   const { profile } = useAuth()
   const [donations, setDonations] = useState([])
+  const [allocations, setAllocations] = useState([])
   const [stats, setStats] = useState({
     total: 0,
     available: 0,
@@ -31,9 +34,13 @@ export function DonorDashboard() {
     setIsLoading(true)
     setError('')
     try {
-      const data = await fetchDonorDonations({ limit: 5 })
-      setDonations(data.donations || [])
-      if (data.stats) setStats(data.stats)
+      const [donData, allocData] = await Promise.all([
+        fetchDonorDonations({ limit: 10 }),
+        fetchMyAllocations().catch(() => ({ allocations: [] })),
+      ])
+      setDonations(donData.donations || [])
+      if (donData.stats) setStats(donData.stats)
+      setAllocations(allocData.allocations || [])
     } catch (err) {
       setError(err?.message || 'Unable to load donor overview.')
     } finally {
@@ -43,11 +50,15 @@ export function DonorDashboard() {
 
   useEffect(() => {
     let active = true
-    fetchDonorDonations({ limit: 5 })
-      .then((data) => {
+    Promise.all([
+      fetchDonorDonations({ limit: 10 }),
+      fetchMyAllocations().catch(() => ({ allocations: [] })),
+    ])
+      .then(([donData, allocData]) => {
         if (!active) return
-        setDonations(data.donations || [])
-        if (data.stats) setStats(data.stats)
+        setDonations(donData.donations || [])
+        if (donData.stats) setStats(donData.stats)
+        setAllocations(allocData.allocations || [])
         setError('')
       })
       .catch((err) => {
@@ -204,6 +215,13 @@ export function DonorDashboard() {
           </ul>
         )}
       </div>
+
+      <DonorLifecyclePanel
+        donations={donations}
+        allocations={allocations}
+        loading={isLoading}
+        onChanged={refresh}
+      />
     </DashboardShell>
   )
 }

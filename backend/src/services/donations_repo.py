@@ -529,6 +529,10 @@ def cancel_donor_donation(
         raise DonationConflictError(
             f"Cannot cancel donation while status is {existing.get('status')}."
         )
+    if int(existing.get("quantityAllocated", 0)) > 0:
+        raise DonationConflictError(
+            "Cannot cancel donation while active NGO allocations are in progress; cancel individual pickups first."
+        )
 
     now = _now_iso()
     tbl = get_donations_table(donations_table)
@@ -540,6 +544,7 @@ def cancel_donor_donation(
                 "#d": "donorId",
                 "#s": "status",
                 "#qa": "quantityAvailable",
+                "#ql": "quantityAllocated",
                 "#ua": "updatedAt",
             },
             ExpressionAttributeValues={
@@ -549,7 +554,7 @@ def cancel_donor_donation(
                 ":zero": 0,
                 ":now": now,
             },
-            ConditionExpression="attribute_exists(donationId) AND #d = :donorId AND #s = :avail",
+            ConditionExpression="attribute_exists(donationId) AND #d = :donorId AND #s = :avail AND #ql = :zero",
             ReturnValues="ALL_NEW",
         )
         return resp["Attributes"]

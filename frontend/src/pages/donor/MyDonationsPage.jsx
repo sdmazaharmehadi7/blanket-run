@@ -10,10 +10,12 @@ import {
   Plus,
   X,
 } from 'lucide-react'
+import { fetchDonationTracking } from '../../api/allocationsApi'
 import { cancelDonation, fetchDonorDonations } from '../../api/donationsApi'
 import { useAuth } from '../../auth/useAuth'
 import { DashboardShell } from '../../components/dashboard/DashboardShell'
 import { DonationForm } from '../../components/donations/DonationForm'
+import { DonationTrackingTimeline } from '../../components/donations/DonationTrackingTimeline'
 
 function statusBadge(status) {
   if (status === 'AVAILABLE') return 'bg-emerald-100 text-emerald-800'
@@ -22,7 +24,7 @@ function statusBadge(status) {
   return 'bg-slate-200 text-slate-700'
 }
 
-export function MyDonationsPage() {
+export function MyDonationsPage({ initialCreate = false }) {
   const { profile } = useAuth()
   const [donations, setDonations] = useState([])
   const [nextToken, setNextToken] = useState(null)
@@ -31,9 +33,11 @@ export function MyDonationsPage() {
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState('')
 
-  const [showCreate, setShowCreate] = useState(false)
+  const [showCreate, setShowCreate] = useState(initialCreate)
   const [editing, setEditing] = useState(null)
   const [viewing, setViewing] = useState(null)
+  const [trackingModal, setTrackingModal] = useState(null)
+  const [trackingLoading, setTrackingLoading] = useState(false)
 
   const reload = async () => {
     setIsLoading(true)
@@ -219,6 +223,25 @@ export function MyDonationsPage() {
                     <Eye className="h-3.5 w-3.5" />
                     Details
                   </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setTrackingLoading(true)
+                      setTrackingModal({ loading: true })
+                      try {
+                        const data = await fetchDonationTracking(item.donationId)
+                        setTrackingModal(data)
+                      } catch (err) {
+                        setError(err?.message || 'Unable to load tracking timeline.')
+                        setTrackingModal(null)
+                      } finally {
+                        setTrackingLoading(false)
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/85 px-3 py-1.5 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-100"
+                  >
+                    Track
+                  </button>
                   {isAvailable && (
                     <>
                       <button
@@ -337,6 +360,33 @@ export function MyDonationsPage() {
                 </dd>
               </div>
             </dl>
+          </div>
+        </div>
+      )}
+      {/* Tracking Modal */}
+      {trackingModal && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-xs">
+          <div className="wh-glass-strong max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-winter-display text-lg font-extrabold text-[var(--wh-ink-primary)]">
+                Donation Lifecycle Tracking
+              </h2>
+              <button
+                type="button"
+                onClick={() => setTrackingModal(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-white/80"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {trackingLoading ? (
+              <div className="flex items-center gap-2 py-6 text-xs text-[var(--wh-ink-secondary)]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
+                Loading timeline...
+              </div>
+            ) : (
+              <DonationTrackingTimeline tracking={trackingModal} />
+            )}
           </div>
         </div>
       )}

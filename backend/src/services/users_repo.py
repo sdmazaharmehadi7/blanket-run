@@ -25,6 +25,25 @@ ALLOWED_PROFILE_FIELDS = {
     "orgRegId",
     "transportAvailability",
     "availability",
+    "serviceRadiusKm",
+    "pickupCapability",
+    "skills",
+    "latitude",
+    "longitude",
+    "volunteerAvailabilityStatus",
+    "transportType",
+    "carryingCapacity",
+}
+ALLOWED_PICKUP_CAPABILITIES = {"FULL_PICKUP", "LOCAL_ONLY", "DROP_OFF_ONLY", "FLEXIBLE"}
+ALLOWED_VOLUNTEER_AVAILABILITY = {"AVAILABLE", "BUSY", "UNAVAILABLE"}
+VOLUNTEER_AVAILABILITY_FIELDS = {
+    "volunteerAvailabilityStatus",
+    "availability",
+    "transportAvailability",
+    "transportType",
+    "carryingCapacity",
+    "skills",
+    "city",
 }
 FORBIDDEN_FIELDS_LOWER = {
     "userid",
@@ -166,7 +185,9 @@ def update_user_profile(user_id: str, payload: dict, table=None) -> dict:
 
     cleaned: dict[str, str] = {}
     for key, val in payload.items():
-        if not isinstance(val, str):
+        if key in {"serviceRadiusKm", "latitude", "longitude", "carryingCapacity"} and isinstance(val, (int, float)) and not isinstance(val, bool):
+            val = str(val)
+        elif not isinstance(val, str):
             raise ValidationError(f"Field '{key}' must be a string.")
         trimmed = val.strip()
         if key == "fullName" and not trimmed:
@@ -175,7 +196,54 @@ def update_user_profile(user_id: str, payload: dict, table=None) -> dict:
             raise ValidationError(f"Field '{key}' exceeds maximum length of 300 characters.")
         # Preserve existing valid profile fields by skipping empty optional values
         if trimmed:
-            cleaned[key] = trimmed
+            if key == "pickupCapability":
+                cap = trimmed.upper()
+                if cap not in ALLOWED_PICKUP_CAPABILITIES:
+                    raise ValidationError(
+                        "pickupCapability must be FULL_PICKUP, LOCAL_ONLY, DROP_OFF_ONLY, or FLEXIBLE."
+                    )
+                cleaned[key] = cap
+            elif key == "volunteerAvailabilityStatus":
+                st = trimmed.upper()
+                if st not in ALLOWED_VOLUNTEER_AVAILABILITY:
+                    raise ValidationError(
+                        "volunteerAvailabilityStatus must be AVAILABLE, BUSY, or UNAVAILABLE."
+                    )
+                cleaned[key] = st
+            elif key == "carryingCapacity":
+                if len(trimmed) > 80:
+                    raise ValidationError("carryingCapacity cannot exceed 80 characters.")
+                cleaned[key] = trimmed
+            elif key == "transportType":
+                if len(trimmed) > 80:
+                    raise ValidationError("transportType cannot exceed 80 characters.")
+                cleaned[key] = trimmed
+            elif key == "serviceRadiusKm":
+                try:
+                    rad = float(trimmed)
+                except ValueError as exc:
+                    raise ValidationError("serviceRadiusKm must be a number.") from exc
+                if rad < 1 or rad > 500:
+                    raise ValidationError("serviceRadiusKm must be between 1 and 500 km.")
+                cleaned[key] = str(int(rad) if rad.is_integer() else rad)
+            elif key == "latitude":
+                try:
+                    lat = float(trimmed)
+                except ValueError as exc:
+                    raise ValidationError("latitude must be a valid number.") from exc
+                if lat < -90 or lat > 90:
+                    raise ValidationError("latitude must be between -90 and 90.")
+                cleaned[key] = str(lat)
+            elif key == "longitude":
+                try:
+                    lon = float(trimmed)
+                except ValueError as exc:
+                    raise ValidationError("longitude must be a valid number.") from exc
+                if lon < -180 or lon > 180:
+                    raise ValidationError("longitude must be between -180 and 180.")
+                cleaned[key] = str(lon)
+            else:
+                cleaned[key] = trimmed
 
     if not cleaned:
         raise ValidationError("At least one non-empty profile field is required.")
@@ -202,6 +270,34 @@ def update_user_profile(user_id: str, payload: dict, table=None) -> dict:
         ReturnValues="ALL_NEW",
     )
     return resp["Attributes"]
+
+
+def update_volunteer_availability(user_id: str, payload: dict, table=None) -> dict:
+    """Allow an ACTIVE Volunteer to update availability, transport, capacity, and skills."""
+    caller = get_user_by_id(user_id, table=table)
+    if (
+        not caller
+        or str(caller.get("role", "")).upper() != "VOLUNTEER"
+        or str(caller.get("status", "")).upper() != "ACTIVE"
+    ):
+        raise AdminRequiredError("Active volunteer account required.")
+    if not isinstance(payload, dict) or not payload:
+        raise ValidationError("Request body must contain at least one availability field.")
+
+    attempted_forbidden = [
+        k for k in payload.keys() if str(k).strip().lower() in FORBIDDEN_FIELDS_LOWER
+    ]
+    if attempted_forbidden:
+        raise ForbiddenFieldError(
+            f"Cannot modify protected fields: {', '.join(sorted(attempted_forbidden))}"
+        )
+
+    unsupported = set(payload.keys()) - VOLUNTEER_AVAILABILITY_FIELDS
+    if unsupported:
+        raise ValidationError(
+            f"Unsupported availability fields: {', '.join(sorted(unsupported))}"
+        )
+    return update_user_profile(user_id, payload, table=table)
 
 
 def require_admin(user_id: str, table=None) -> dict:

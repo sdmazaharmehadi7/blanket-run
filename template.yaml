@@ -28,6 +28,10 @@ Globals:
       Variables:
         USERS_TABLE_NAME: !Ref BlanketRunUsersTable
         DONATIONS_TABLE_NAME: !Ref BlanketRunDonationsTable
+        ALLOCATIONS_TABLE_NAME: !Ref BlanketRunAllocationsTable
+        CLAIMS_TABLE_NAME: !Ref BlanketRunVolunteerClaimsTable
+        REQUIREMENTS_TABLE_NAME: !Ref BlanketRunRequirementsTable
+        NOTIFICATIONS_TABLE_NAME: !Ref BlanketRunNotificationsTable
         PHOTOS_BUCKET_NAME: !Ref BlanketRunPhotosBucket
 
 Resources:
@@ -80,6 +84,192 @@ Resources:
         - IndexName: city-status-index
           KeySchema:
             - AttributeName: city
+              KeyType: HASH
+            - AttributeName: status
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: status-createdAt-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  BlanketRunAllocationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: BlanketRun-Allocations
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: allocationId
+          AttributeType: S
+        - AttributeName: donationId
+          AttributeType: S
+        - AttributeName: ngoId
+          AttributeType: S
+        - AttributeName: volunteerId
+          AttributeType: S
+        - AttributeName: assignmentStatus
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: allocationId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: donationId-createdAt-index
+          KeySchema:
+            - AttributeName: donationId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: ngoId-createdAt-index
+          KeySchema:
+            - AttributeName: ngoId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: volunteerId-createdAt-index
+          KeySchema:
+            - AttributeName: volunteerId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: assignmentStatus-createdAt-index
+          KeySchema:
+            - AttributeName: assignmentStatus
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  BlanketRunNotificationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: BlanketRun-Notifications
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: notificationId
+          AttributeType: S
+        - AttributeName: recipientId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: notificationId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: recipientId-createdAt-index
+          KeySchema:
+            - AttributeName: recipientId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  BlanketRunVolunteerClaimsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: BlanketRun-VolunteerClaims
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: claimId
+          AttributeType: S
+        - AttributeName: allocationId
+          AttributeType: S
+        - AttributeName: volunteerId
+          AttributeType: S
+        - AttributeName: ngoId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: claimId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: allocationId-createdAt-index
+          KeySchema:
+            - AttributeName: allocationId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: volunteerId-createdAt-index
+          KeySchema:
+            - AttributeName: volunteerId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: ngoId-createdAt-index
+          KeySchema:
+            - AttributeName: ngoId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  BlanketRunRequirementsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: BlanketRun-Requirements
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: requirementId
+          AttributeType: S
+        - AttributeName: ngoId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: category
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+      KeySchema:
+        - AttributeName: requirementId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: ngoId-createdAt-index
+          KeySchema:
+            - AttributeName: ngoId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: category-status-index
+          KeySchema:
+            - AttributeName: category
               KeyType: HASH
             - AttributeName: status
               KeyType: RANGE
@@ -188,6 +378,7 @@ Resources:
         - Statement:
             - Effect: Allow
               Action:
+                - dynamodb:GetItem
                 - dynamodb:UpdateItem
               Resource: !GetAtt BlanketRunUsersTable.Arn
       Events:
@@ -196,6 +387,12 @@ Resources:
           Properties:
             ApiId: !Ref BlanketRunHttpApi
             Path: /me/profile
+            Method: PATCH
+        VolunteerAvailabilityRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/availability
             Method: PATCH
 
   AdminNgosFunction:
@@ -307,6 +504,502 @@ Resources:
             Path: /donations/upload-url
             Method: POST
 
+  AllocationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.allocations.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Scan
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:Scan
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt BlanketRunDonationsTable.Arn
+                - !Sub ${BlanketRunDonationsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt BlanketRunAllocationsTable.Arn
+                - !Sub ${BlanketRunAllocationsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt BlanketRunVolunteerClaimsTable.Arn
+                - !Sub ${BlanketRunVolunteerClaimsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt BlanketRunRequirementsTable.Arn
+                - !Sub ${BlanketRunRequirementsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt BlanketRunNotificationsTable.Arn
+                - !Sub ${BlanketRunNotificationsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub ${BlanketRunPhotosBucket.Arn}/donations/*
+      Events:
+        DiscoverDonationsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/discover
+            Method: GET
+        NgoMatchesRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/matches
+            Method: GET
+        NgoMatchDetailRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/matches/{donationId}
+            Method: GET
+        AvailableVolunteersRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteers/available
+            Method: GET
+        NgoVolunteersRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/volunteers
+            Method: GET
+        ListRoleAllocationsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations
+            Method: GET
+        DonationTrackingRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/{donationId}/tracking
+            Method: GET
+        ListDonationRequestsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/{donationId}/requests
+            Method: GET
+        CreateDonationRequestRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/{donationId}/requests
+            Method: POST
+        AcceptDonationDirectRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /donations/{donationId}/accept
+            Method: POST
+        AcceptRequestRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/accept
+            Method: POST
+        RejectRequestRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/reject
+            Method: POST
+        AssignVolunteerRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/assign-volunteer
+            Method: POST
+        AssignVolunteerAliasRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/assign
+            Method: POST
+        SchedulePickupRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/schedule
+            Method: POST
+        ConfirmScheduleRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/schedule/confirm
+            Method: POST
+        DelayPickupRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/pickup/delay
+            Method: POST
+        CancelAllocationRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/cancel
+            Method: POST
+        VolunteerArriveRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/arrive
+            Method: POST
+        GenerateOtpRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/otp
+            Method: POST
+        VerifyOtpRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/otp/verify
+            Method: POST
+        ConfirmHandoverRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/confirm-handover
+            Method: POST
+        CollectItemsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/collect
+            Method: POST
+        DeliverItemsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/deliver
+            Method: POST
+        CompleteAllocationRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/complete
+            Method: POST
+
+  VolunteerModuleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.allocations.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Scan
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:Scan
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt BlanketRunDonationsTable.Arn
+                - !Sub ${BlanketRunDonationsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt BlanketRunAllocationsTable.Arn
+                - !Sub ${BlanketRunAllocationsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt BlanketRunVolunteerClaimsTable.Arn
+                - !Sub ${BlanketRunVolunteerClaimsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt BlanketRunRequirementsTable.Arn
+                - !Sub ${BlanketRunRequirementsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt BlanketRunNotificationsTable.Arn
+                - !Sub ${BlanketRunNotificationsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub ${BlanketRunPhotosBucket.Arn}/donations/*
+      Events:
+        VolunteerArrivingRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/arriving
+            Method: POST
+        ReleaseAssignmentRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/release
+            Method: POST
+        ApproveCancelRequestRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/cancel-request/approve
+            Method: POST
+        RejectCancelRequestRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/cancel-request/reject
+            Method: POST
+        ResolveExcessRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/resolve-excess
+            Method: POST
+        InTransitRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/in-transit
+            Method: POST
+        VolunteerClaimsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/claims
+            Method: GET
+        WithdrawVolunteerClaimRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/claims/{claimId}/withdraw
+            Method: POST
+        NgoClaimsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/claims
+            Method: GET
+        ApproveNgoClaimRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/claims/{claimId}/approve
+            Method: POST
+        RejectNgoClaimRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/claims/{claimId}/reject
+            Method: POST
+        VolunteerCancelRequestRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/assignments/{allocationId}/cancel-request
+            Method: POST
+        VolunteerDashboardRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/dashboard
+            Method: GET
+        VolunteerPickupsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/pickups
+            Method: GET
+        ClaimPickupRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/pickups/{allocationId}/claim
+            Method: POST
+        VolunteerAssignmentsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/assignments
+            Method: GET
+        VolunteerAssignmentDetailRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/assignments/{allocationId}
+            Method: GET
+        CancelVolunteerAssignmentRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/assignments/{allocationId}/cancel
+            Method: POST
+        VolunteerCollectionPointsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/collection-points
+            Method: GET
+        VolunteerShelterNeedsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/shelter-needs
+            Method: GET
+        VolunteerHistoryRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /volunteer/history
+            Method: GET
+
+  NgoRequirementsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.ngo_requirements.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt BlanketRunRequirementsTable.Arn
+                - !Sub ${BlanketRunRequirementsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource:
+                - !GetAtt BlanketRunAllocationsTable.Arn
+                - !Sub ${BlanketRunAllocationsTable.Arn}/index/*
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt BlanketRunNotificationsTable.Arn
+      Events:
+        ListNgoRequirementsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/requirements
+            Method: GET
+        CreateNgoRequirementRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/requirements
+            Method: POST
+        UpdateNgoRequirementRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/requirements/{requirementId}
+            Method: PATCH
+        CloseNgoRequirementRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /ngo/requirements/{requirementId}/close
+            Method: POST
+
+  NotificationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.notifications.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt BlanketRunUsersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource:
+                - !GetAtt BlanketRunNotificationsTable.Arn
+                - !Sub ${BlanketRunNotificationsTable.Arn}/index/*
+      Events:
+        ListNotificationsRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /notifications
+            Method: GET
+        MarkAllNotificationsReadRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /notifications/read-all
+            Method: POST
+        MarkNotificationReadRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /notifications/{notificationId}/read
+            Method: PATCH
+
   PostConfirmationFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -343,3 +1036,15 @@ Outputs:
   PhotosBucketName:
     Description: Private S3 Bucket for Donation Photos
     Value: !Ref BlanketRunPhotosBucket
+  AllocationsTableName:
+    Description: DynamoDB Allocations and Lifecycle Tracking Table Name
+    Value: !Ref BlanketRunAllocationsTable
+  ClaimsTableName:
+    Description: DynamoDB Volunteer Claims Table Name
+    Value: !Ref BlanketRunVolunteerClaimsTable
+  RequirementsTableName:
+    Description: DynamoDB NGO Requirements Table Name
+    Value: !Ref BlanketRunRequirementsTable
+  NotificationsTableName:
+    Description: DynamoDB In-App Notifications Table Name
+    Value: !Ref BlanketRunNotificationsTable

@@ -51,14 +51,15 @@ export const resetSnow = () => {
 
 /* ---------- falling pixel flakes ---------- */
 function spawn(initial) {
-  const s = [2, 4, 6][(Math.random() * 3) | 0]
+  const s = [3, 4, 6][(Math.random() * 3) | 0]
   return {
     x: Math.random() * W,
     y: initial ? Math.random() * H : -10,
     s,
-    vy: 26 + s * 10 + Math.random() * 24,
-    vx: (Math.random() - 0.5) * 18,
+    vy: 28 + s * 10 + Math.random() * 26,
+    vx: (Math.random() - 0.5) * 20,
     ph: Math.random() * 6.28,
+    skyPassThrough: Math.random() < 0.55,
   }
 }
 
@@ -112,20 +113,22 @@ function loop(t) {
         f.y += f.vy * dt
         f.x += (f.vx + Math.sin(t / 1000 + f.ph) * 10) * dt
 
-        // Check if falling flake lands on a [data-snow] top ledge
+        // Check if falling flake lands on a [data-snow] top ledge; allow skyPassThrough flakes to reach lower background
         let landed = false
-        for (let j = 0; j < capBoxes.length; j += 1) {
-          const { cap, box } = capBoxes[j]
-          if (
-            f.x >= box.left &&
-            f.x <= box.right &&
-            prevY <= box.ledgeY + 2 &&
-            f.y >= box.ledgeY - 2
-          ) {
-            if (cap.landAt(f.x, f.s)) {
-              Object.assign(f, spawn(false))
-              landed = true
-              break
+        if (!f.skyPassThrough) {
+          for (let j = 0; j < capBoxes.length; j += 1) {
+            const { cap, box } = capBoxes[j]
+            if (
+              f.x >= box.left &&
+              f.x <= box.right &&
+              prevY <= box.ledgeY + 2 &&
+              f.y >= box.ledgeY - 2
+            ) {
+              if (cap.landAt(f.x, f.s)) {
+                Object.assign(f, spawn(false))
+                landed = true
+                break
+              }
             }
           }
         }

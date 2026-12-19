@@ -50,10 +50,10 @@ export function getDashboardPathForProfile(profile) {
     return '/admin/dashboard'
   }
   if (role === 'NGO') {
-    return status === 'ACTIVE' ? '/dashboard/ngo' : '/ngo/pending'
+    return status === 'ACTIVE' ? '/ngo' : '/ngo/pending'
   }
   if (role === 'VOLUNTEER' && status === 'ACTIVE') {
-    return '/dashboard/volunteer'
+    return '/volunteer'
   }
   if (role === 'DONOR' && status === 'ACTIVE') {
     return '/dashboard/donor'

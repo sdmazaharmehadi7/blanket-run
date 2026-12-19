@@ -6,10 +6,12 @@ DynamoDB & S3 stores on http://127.0.0.1:3001 without Docker or AWS mutations.
 """
 
 import base64
+from contextlib import ExitStack
 import json
 import os
 import re
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,10 +27,13 @@ os.environ.setdefault("PHOTOS_BUCKET_NAME", "blanket-run-local-photos")
 
 from handlers import (  # noqa: E402
     admin_ngos,
+    allocations,
     donation_uploads,
     donations,
     initialize_profile,
     me,
+    ngo_requirements,
+    notifications,
     update_profile,
 )
 
@@ -36,6 +41,10 @@ DATA_DIR = BACKEND_ROOT.parent / ".local_data"
 S3_DIR = DATA_DIR / "s3"
 USERS_FILE = DATA_DIR / "users.json"
 DONATIONS_FILE = DATA_DIR / "donations.json"
+ALLOCATIONS_FILE = DATA_DIR / "allocations.json"
+CLAIMS_FILE = DATA_DIR / "claims.json"
+REQUIREMENTS_FILE = DATA_DIR / "requirements.json"
+NOTIFICATIONS_FILE = DATA_DIR / "notifications.json"
 
 EXPECTED_ISS = "https://cognito-idp.ap-southeast-2.amazonaws.com/ap-southeast-2_yIYYSsFOh"
 EXPECTED_AUD = "1t5439m1jhdpkbdjpp7ru3hft2"
@@ -59,44 +68,67 @@ class FileBackedTable:
     def __init__(self, path: Path, pk: str):
         self.path = path
         self.pk = pk
+        self._lock = threading.RLock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():
             self.path.write_text("{}", encoding="utf-8")
 
     def _load(self) -> dict:
-        try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
+        with self._lock:
+            try:
+                return json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception:
+                return {}
 
     def _save(self, data: dict):
-        self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        with self._lock:
+            self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     def get_item(self, Key: dict):
-        data = self._load()
-        item = data.get(Key[self.pk])
-        return {"Item": dict(item)} if item else {}
+        with self._lock:
+            data = self._load()
+            item = data.get(Key[self.pk])
+            return {"Item": dict(item)} if item else {}
 
     def put_item(self, Item: dict, ConditionExpression: str | None = None):
-        data = self._load()
-        key_val = Item[self.pk]
-        if (
-            ConditionExpression
-            and f"attribute_not_exists({self.pk})" in ConditionExpression
-            and key_val in data
-        ):
-            raise LocalConditionalCheckFailed("Item already exists")
-        data[key_val] = dict(Item)
-        self._save(data)
+        with self._lock:
+            data = self._load()
+            key_val = Item[self.pk]
+            if (
+                ConditionExpression
+                and f"attribute_not_exists({self.pk})" in ConditionExpression
+                and key_val in data
+            ):
+                raise LocalConditionalCheckFailed("Item already exists")
+            data[key_val] = dict(Item)
+            self._save(data)
 
     def update_item(
         self,
         Key: dict,
         UpdateExpression: str,
         ExpressionAttributeNames: dict,
-        ExpressionAttributeValues: dict,
+        ExpressionAttributeValues: dict | None = None,
         ConditionExpression: str | None = None,
         ReturnValues: str = "ALL_NEW",
+    ):
+        ExpressionAttributeValues = ExpressionAttributeValues or {}
+        with self._lock:
+            return self._update_item_locked(
+                Key=Key,
+                UpdateExpression=UpdateExpression,
+                ExpressionAttributeNames=ExpressionAttributeNames,
+                ExpressionAttributeValues=ExpressionAttributeValues,
+                ConditionExpression=ConditionExpression,
+            )
+
+    def _update_item_locked(
+        self,
+        Key: dict,
+        UpdateExpression: str,
+        ExpressionAttributeNames: dict,
+        ExpressionAttributeValues: dict,
+        ConditionExpression: str | None = None,
     ):
         data = self._load()
         key_val = Key[self.pk]
@@ -109,15 +141,108 @@ class FileBackedTable:
         if ConditionExpression and "#s = :avail" in ConditionExpression:
             if item.get("status") != "AVAILABLE":
                 raise LocalConditionalCheckFailed("Status not AVAILABLE")
+        if ConditionExpression and "#ql = :zero" in ConditionExpression:
+            if int(item.get("quantityAllocated", 0)) != 0:
+                raise LocalConditionalCheckFailed("Active allocations exist")
+        if ConditionExpression and "#s = :curStatus" in ConditionExpression:
+            if item.get("status") != ExpressionAttributeValues[":curStatus"]:
+                raise LocalConditionalCheckFailed("Status changed")
+        if ConditionExpression and "#ngo = :ngoId" in ConditionExpression:
+            if item.get("ngoId") != ExpressionAttributeValues[":ngoId"]:
+                raise LocalConditionalCheckFailed("NGO ownership mismatch")
+        if ConditionExpression and "#n = :ngoId" in ConditionExpression:
+            if item.get("ngoId") != ExpressionAttributeValues[":ngoId"]:
+                raise LocalConditionalCheckFailed("NGO ownership mismatch")
+        if ConditionExpression and "#s = :active" in ConditionExpression:
+            if item.get("status") != ExpressionAttributeValues[":active"]:
+                raise LocalConditionalCheckFailed("Requirement not ACTIVE")
+        if ConditionExpression and "#rem >= :reqQty" in ConditionExpression:
+            if int(item.get("remainingQuantity", 0)) < int(ExpressionAttributeValues[":reqQty"]):
+                raise LocalConditionalCheckFailed("Insufficient remainingQuantity")
+        if ConditionExpression and "#rec >= :allocatedQty" in ConditionExpression:
+            if int(item.get("receivedQuantity", 0)) < int(ExpressionAttributeValues[":allocatedQty"]):
+                raise LocalConditionalCheckFailed("Insufficient receivedQuantity")
+        if ConditionExpression and "#s = :curDonStatus" in ConditionExpression:
+            if item.get("status") != ExpressionAttributeValues[":curDonStatus"]:
+                raise LocalConditionalCheckFailed("Donation status changed")
+        if ConditionExpression and "#s = :availStatus" in ConditionExpression:
+            if item.get("status") != ExpressionAttributeValues[":availStatus"]:
+                raise LocalConditionalCheckFailed("Status not AVAILABLE")
+        if ConditionExpression and "#qa >= :reqQty" in ConditionExpression:
+            if int(item.get("quantityAvailable", 0)) < int(ExpressionAttributeValues[":reqQty"]):
+                raise LocalConditionalCheckFailed("Insufficient quantityAvailable")
+        if ConditionExpression and "#ql >= :allocatedQty" in ConditionExpression:
+            if int(item.get("quantityAllocated", 0)) < int(ExpressionAttributeValues[":allocatedQty"]):
+                raise LocalConditionalCheckFailed("Insufficient quantityAllocated")
+        if ConditionExpression and "#vid = :vid" in ConditionExpression:
+            if item.get("volunteerId") != ExpressionAttributeValues[":vid"]:
+                raise LocalConditionalCheckFailed("Volunteer mismatch")
+        if ConditionExpression and "#vid = :oldVid" in ConditionExpression:
+            if item.get("volunteerId") != ExpressionAttributeValues[":oldVid"]:
+                raise LocalConditionalCheckFailed("Old volunteer mismatch")
+        if ConditionExpression and "attribute_not_exists(#vid)" in ConditionExpression:
+            if item.get("volunteerId") not in (None, ""):
+                raise LocalConditionalCheckFailed("Task already claimed")
+        if ConditionExpression and "(#as = :unassigned OR #as = :reassignReq)" in ConditionExpression:
+            if item.get("assignmentStatus") not in {
+                ExpressionAttributeValues[":unassigned"],
+                ExpressionAttributeValues[":reassignReq"],
+            }:
+                raise LocalConditionalCheckFailed("Assignment status not claimable")
+        if ConditionExpression and "#av = :expectedVer" in ConditionExpression:
+            if int(item.get("assignmentVersion", 0)) != int(ExpressionAttributeValues[":expectedVer"]):
+                raise LocalConditionalCheckFailed("Assignment version conflict")
+        if ConditionExpression and "attribute_not_exists(#av)" in ConditionExpression:
+            if "assignmentVersion" in item:
+                raise LocalConditionalCheckFailed("Version already present")
+        if ConditionExpression and "#cs = :pending" in ConditionExpression:
+            if item.get("status") != ExpressionAttributeValues[":pending"]:
+                raise LocalConditionalCheckFailed("Claim status is not PENDING")
+        if ConditionExpression and "#cs = :approved" in ConditionExpression:
+            if item.get("status") != ExpressionAttributeValues[":approved"]:
+                raise LocalConditionalCheckFailed("Claim status is not APPROVED")
+        if ConditionExpression and "#aid = :allocationId" in ConditionExpression:
+            if item.get("allocationId") != ExpressionAttributeValues[":allocationId"]:
+                raise LocalConditionalCheckFailed("Allocation mismatch")
+        if ConditionExpression and "#eds = :pending" in ConditionExpression:
+            if item.get("excessDecisionStatus") != ExpressionAttributeValues[":pending"]:
+                raise LocalConditionalCheckFailed("Excess intervention not pending")
+        if ConditionExpression and "#crs = :pending" in ConditionExpression:
+            if item.get("cancellationRequestStatus") != ExpressionAttributeValues[":pending"]:
+                raise LocalConditionalCheckFailed("Cancellation request not pending")
+        if ConditionExpression and "attribute_not_exists(#ca)" in ConditionExpression:
+            if item.get("collectedAt"):
+                raise LocalConditionalCheckFailed("Already collected")
+        if ConditionExpression and "#ou = :false" in ConditionExpression:
+            if item.get("otpUsed", False) is not False:
+                raise LocalConditionalCheckFailed("OTP already used")
+        if ConditionExpression and "#oa < #om" in ConditionExpression:
+            if int(item.get("otpAttempts", 0)) >= int(item.get("otpMaxAttempts", 5)):
+                raise LocalConditionalCheckFailed("OTP attempts exhausted")
+        if ConditionExpression and "attribute_exists(#dh)" in ConditionExpression:
+            if not item.get("donorHandoverConfirmedAt"):
+                raise LocalConditionalCheckFailed("Handover not confirmed")
         if ConditionExpression and "#s <> :newStatus" in ConditionExpression:
             if item.get("status") == ExpressionAttributeValues[":newStatus"]:
                 raise LocalConditionalCheckFailed("Status conflict")
 
         updated = dict(item)
-        clauses = UpdateExpression.replace("SET ", "", 1).split(", ")
-        for clause in clauses:
-            nt, vt = clause.split(" = ")
-            updated[ExpressionAttributeNames[nt]] = ExpressionAttributeValues[vt]
+        expr = UpdateExpression.strip()
+        if expr.startswith("REMOVE "):
+            if " SET " in expr:
+                rem_part, set_part = expr[len("REMOVE "):].split(" SET ", 1)
+            else:
+                rem_part, set_part = expr[len("REMOVE "):], ""
+            for token in rem_part.split(","):
+                tok = token.strip()
+                if tok in ExpressionAttributeNames:
+                    updated.pop(ExpressionAttributeNames[tok], None)
+        else:
+            set_part = expr[len("SET "):] if expr.startswith("SET ") else expr
+        if set_part:
+            for clause in set_part.split(", "):
+                nt, vt = clause.split(" = ")
+                updated[ExpressionAttributeNames[nt]] = ExpressionAttributeValues[vt]
         data[key_val] = updated
         self._save(data)
         return {"Attributes": dict(updated)}
@@ -134,15 +259,45 @@ class FileBackedTable:
         ProjectionExpression=None,
     ):
         data = self._load()
-        donor_id = ExpressionAttributeValues[":donorId"]
-        rows = [dict(v) for v in data.values() if v.get("donorId") == donor_id]
+        filter_status = None
+        if IndexName == "donationId-createdAt-index":
+            key_field, val = "donationId", ExpressionAttributeValues[":did"]
+        elif IndexName == "allocationId-createdAt-index":
+            key_field, val = "allocationId", ExpressionAttributeValues[":aid"]
+        elif IndexName == "ngoId-createdAt-index":
+            key_field = "ngoId"
+            val = ExpressionAttributeValues.get(":uid") or ExpressionAttributeValues.get(":ngoId")
+        elif IndexName == "volunteerId-createdAt-index":
+            key_field, val = "volunteerId", ExpressionAttributeValues[":uid"]
+        elif IndexName == "recipientId-createdAt-index":
+            key_field, val = "recipientId", ExpressionAttributeValues[":recipientId"]
+        elif IndexName == "city-status-index":
+            key_field, val = "city", ExpressionAttributeValues[":city"]
+            filter_status = ExpressionAttributeValues.get(":avail")
+        elif IndexName == "status-createdAt-index":
+            key_field = "status"
+            val = ExpressionAttributeValues.get(":avail") or ExpressionAttributeValues.get(":st")
+        elif IndexName == "assignmentStatus-createdAt-index":
+            key_field, val = "assignmentStatus", ExpressionAttributeValues[":st"]
+        elif IndexName == "category-status-index":
+            key_field, val = "category", ExpressionAttributeValues[":cat"]
+            filter_status = ExpressionAttributeValues.get(":st")
+        else:
+            key_field = "donorId"
+            val = ExpressionAttributeValues.get(":donorId") or ExpressionAttributeValues.get(":uid")
+
+        rows = [
+            dict(v)
+            for v in data.values()
+            if v.get(key_field) == val and (filter_status is None or v.get("status") == filter_status)
+        ]
         rows.sort(key=lambda r: r.get("createdAt", ""), reverse=not ScanIndexForward)
 
         start = 0
         if ExclusiveStartKey:
-            start_id = ExclusiveStartKey.get("donationId")
+            start_id = ExclusiveStartKey.get(self.pk)
             for idx, r in enumerate(rows):
-                if r.get("donationId") == start_id:
+                if r.get(self.pk) == start_id:
                     start = idx + 1
                     break
 
@@ -150,8 +305,8 @@ class FileBackedTable:
         last_key = None
         if start + Limit < len(rows) and sliced:
             last_key = {
-                "donationId": sliced[-1]["donationId"],
-                "donorId": donor_id,
+                self.pk: sliced[-1][self.pk],
+                key_field: val,
                 "createdAt": sliced[-1]["createdAt"],
             }
         resp = {"Items": sliced}
@@ -167,15 +322,14 @@ class FileBackedTable:
         **kwargs,
     ):
         data = self._load()
-        results = []
-        for item in data.values():
-            if item.get("role") != "NGO":
-                continue
-            if ExpressionAttributeValues and ":s" in ExpressionAttributeValues:
-                if item.get("status") != ExpressionAttributeValues[":s"]:
-                    continue
-            results.append(dict(item))
-        return {"Items": results}
+        if self.pk == "userId" and ExpressionAttributeValues and ":s" in ExpressionAttributeValues:
+            results = [
+                dict(item)
+                for item in data.values()
+                if item.get("role") == "NGO" and item.get("status") == ExpressionAttributeValues[":s"]
+            ]
+            return {"Items": results}
+        return {"Items": [dict(v) for v in data.values()]}
 
 
 class LocalS3NotFoundError(Exception):
@@ -217,8 +371,74 @@ class LocalS3Client:
         }
 
 
+class LocalDdbTxClient:
+    """Minimal TransactWriteItems emulator backed by FileBackedTable instances."""
+
+    uses_python_types = True
+
+    def __init__(self, tables: dict[str, FileBackedTable]):
+        self.tables = tables
+        self._tx_lock = threading.RLock()
+
+    def transact_write_items(self, TransactItems):
+        with self._tx_lock:
+            touched_names = []
+            for entry in TransactItems:
+                spec = entry.get("Put") or entry.get("Update")
+                if spec and spec["TableName"] not in touched_names:
+                    touched_names.append(spec["TableName"])
+            with ExitStack() as stack:
+                for name in sorted(touched_names):
+                    stack.enter_context(self.tables[name]._lock)
+                snapshots = {name: self.tables[name]._load() for name in touched_names}
+                try:
+                    for entry in TransactItems:
+                        if "Put" in entry:
+                            spec = entry["Put"]
+                            tbl = self.tables[spec["TableName"]]
+                            tbl.put_item(
+                                Item=spec["Item"],
+                                ConditionExpression=spec.get("ConditionExpression"),
+                            )
+                        elif "Update" in entry:
+                            spec = entry["Update"]
+                            tbl = self.tables[spec["TableName"]]
+                            cond = spec.get("ConditionExpression", "")
+                            vals = spec.get("ExpressionAttributeValues", {})
+                            item = tbl.get_item(Key=spec["Key"]).get("Item")
+                            if not item:
+                                raise LocalConditionalCheckFailed("Missing item in tx")
+                            tbl.update_item(
+                                Key=spec["Key"],
+                                UpdateExpression=spec["UpdateExpression"],
+                                ExpressionAttributeNames=spec["ExpressionAttributeNames"],
+                                ExpressionAttributeValues=vals,
+                                ConditionExpression=cond,
+                            )
+                except Exception as exc:
+                    for name, snap in snapshots.items():
+                        self.tables[name]._save(snap)
+                    tx_err = Exception(str(exc))
+                    tx_err.response = {
+                        "Error": {"Code": "TransactionCanceledException", "Message": str(exc)}
+                    }
+                    raise tx_err from exc
+
+
 USERS_TABLE = FileBackedTable(USERS_FILE, "userId")
 DONATIONS_TABLE = FileBackedTable(DONATIONS_FILE, "donationId")
+ALLOCATIONS_TABLE = FileBackedTable(ALLOCATIONS_FILE, "allocationId")
+CLAIMS_TABLE = FileBackedTable(CLAIMS_FILE, "claimId")
+REQUIREMENTS_TABLE = FileBackedTable(REQUIREMENTS_FILE, "requirementId")
+NOTIFICATIONS_TABLE = FileBackedTable(NOTIFICATIONS_FILE, "notificationId")
+DDB_TX_CLIENT = LocalDdbTxClient(
+    {
+        "BlanketRun-Donations": DONATIONS_TABLE,
+        "BlanketRun-Allocations": ALLOCATIONS_TABLE,
+        "BlanketRun-VolunteerClaims": CLAIMS_TABLE,
+        "BlanketRun-Requirements": REQUIREMENTS_TABLE,
+    }
+)
 S3_CLIENT = LocalS3Client(f"http://127.0.0.1:{PORT}", S3_DIR)
 
 
@@ -357,13 +577,137 @@ class LocalApiHandler(BaseHTTPRequestHandler):
             res = me.lambda_handler(event, None, table=USERS_TABLE)
         elif path == "/me/initialize" and method == "POST":
             res = initialize_profile.lambda_handler(event, None, table=USERS_TABLE)
-        elif path == "/me/profile" and method == "PATCH":
+        elif path in ("/me/profile", "/volunteer/availability") and method == "PATCH":
             res = update_profile.lambda_handler(event, None, table=USERS_TABLE)
         elif path == "/admin/ngos" and method == "GET":
             res = admin_ngos.lambda_handler(event, None, table=USERS_TABLE)
         elif m := re.fullmatch(r"/admin/ngos/([^/]+)/(approve|reject)", path):
             event["pathParameters"] = {"ngoUserId": m.group(1)}
             res = admin_ngos.lambda_handler(event, None, table=USERS_TABLE)
+        elif path == "/ngo/requirements" and method in ("GET", "POST"):
+            res = ngo_requirements.lambda_handler(
+                event, None, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                allocations_table=ALLOCATIONS_TABLE, notifications_table=NOTIFICATIONS_TABLE,
+            )
+        elif m := re.fullmatch(r"/ngo/requirements/([^/]+)/close", path):
+            event["pathParameters"] = {"requirementId": m.group(1)}
+            res = ngo_requirements.lambda_handler(
+                event, None, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                allocations_table=ALLOCATIONS_TABLE, notifications_table=NOTIFICATIONS_TABLE,
+            )
+        elif m := re.fullmatch(r"/ngo/requirements/([^/]+)", path):
+            event["pathParameters"] = {"requirementId": m.group(1)}
+            res = ngo_requirements.lambda_handler(
+                event, None, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                allocations_table=ALLOCATIONS_TABLE, notifications_table=NOTIFICATIONS_TABLE,
+            )
+        elif path in (
+            "/volunteer/dashboard",
+            "/volunteer/pickups",
+            "/volunteer/claims",
+            "/volunteer/assignments",
+            "/volunteer/collection-points",
+            "/volunteer/shelter-needs",
+            "/volunteer/history",
+            "/ngo/claims",
+        ) and method == "GET":
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif m := re.fullmatch(r"/volunteer/claims/([^/]+)/withdraw", path):
+            event["pathParameters"] = {"claimId": m.group(1)}
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif m := re.fullmatch(r"/ngo/claims/([^/]+)/(approve|reject)", path):
+            event["pathParameters"] = {"claimId": m.group(1)}
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif m := re.fullmatch(r"/volunteer/pickups/([^/]+)/claim", path):
+            event["pathParameters"] = {"allocationId": m.group(1)}
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif m := re.fullmatch(r"/volunteer/assignments/([^/]+)(/cancel|/cancel-request)?", path):
+            event["pathParameters"] = {"allocationId": m.group(1)}
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif path == "/ngo/matches" and method == "GET":
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif m := re.fullmatch(r"/ngo/matches/([^/]+)", path):
+            event["pathParameters"] = {"donationId": m.group(1)}
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif path == "/ngo/volunteers" and method == "GET":
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif path == "/donations/discover" and method == "GET":
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif path == "/volunteers/available" and method == "GET":
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif path == "/allocations" and method == "GET":
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif m := re.fullmatch(r"/donations/([^/]+)/(tracking|requests|accept)", path):
+            event["pathParameters"] = {"donationId": m.group(1)}
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif m := re.fullmatch(r"/allocations/([^/]+)/(accept|reject|assign-volunteer|assign|release|cancel-request/approve|cancel-request/reject|resolve-excess|schedule|schedule/confirm|pickup/delay|cancel|arriving|arrive|otp|otp/verify|confirm-handover|collect|in-transit|deliver|complete)", path):
+            event["pathParameters"] = {"allocationId": m.group(1)}
+            res = allocations.lambda_handler(
+                event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,
+                claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
+                notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
+            )
+        elif path == "/notifications" and method == "GET":
+            res = notifications.lambda_handler(
+                event, None, notifications_table=NOTIFICATIONS_TABLE, users_table=USERS_TABLE,
+            )
+        elif path == "/notifications/read-all" and method == "POST":
+            res = notifications.lambda_handler(
+                event, None, notifications_table=NOTIFICATIONS_TABLE, users_table=USERS_TABLE,
+            )
+        elif m := re.fullmatch(r"/notifications/([^/]+)/read", path):
+            event["pathParameters"] = {"notificationId": m.group(1)}
+            res = notifications.lambda_handler(
+                event, None, notifications_table=NOTIFICATIONS_TABLE, users_table=USERS_TABLE,
+            )
         elif path == "/donations/upload-url" and method == "POST":
             res = donation_uploads.lambda_handler(
                 event, None, s3_client=S3_CLIENT, users_table=USERS_TABLE

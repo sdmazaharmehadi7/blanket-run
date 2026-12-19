@@ -15,6 +15,7 @@ import { DashboardShell } from '../components/dashboard/DashboardShell'
 
 function ProfileForm({ profile, onSave, onRefresh }) {
   const isNgo = profile?.role === 'NGO'
+  const isVolunteer = profile?.role === 'VOLUNTEER'
   const [formData, setFormData] = useState(() => ({
     fullName: profile?.fullName || '',
     phone: profile?.phone || '',
@@ -22,6 +23,16 @@ function ProfileForm({ profile, onSave, onRefresh }) {
     address: profile?.address || '',
     contactPerson: profile?.contactPerson || '',
     orgRegId: profile?.orgRegId || '',
+    serviceRadiusKm: profile?.serviceRadiusKm ? String(profile.serviceRadiusKm) : '',
+    pickupCapability: profile?.pickupCapability || 'FULL_PICKUP',
+    latitude: profile?.latitude ? String(profile.latitude) : '',
+    longitude: profile?.longitude ? String(profile.longitude) : '',
+    transportAvailability: profile?.transportAvailability || '',
+    transportType: profile?.transportType || '',
+    carryingCapacity: profile?.carryingCapacity || '',
+    volunteerAvailabilityStatus: profile?.volunteerAvailabilityStatus || 'AVAILABLE',
+    availability: profile?.availability || '',
+    skills: profile?.skills || '',
     profileInfo: profile?.profileInfo || '',
   }))
   const [isSaving, setIsSaving] = useState(false)
@@ -53,9 +64,19 @@ function ProfileForm({ profile, onSave, onRefresh }) {
       'address',
       'contactPerson',
       'orgRegId',
+      'serviceRadiusKm',
+      'pickupCapability',
+      'latitude',
+      'longitude',
+      'transportAvailability',
+      'transportType',
+      'carryingCapacity',
+      'volunteerAvailabilityStatus',
+      'availability',
+      'skills',
       'profileInfo',
     ].forEach((field) => {
-      const trimmed = formData[field].trim()
+      const trimmed = String(formData[field] || '').trim()
       if (trimmed) {
         updates[field] = trimmed
       }
@@ -156,25 +177,152 @@ function ProfileForm({ profile, onSave, onRefresh }) {
       </div>
 
       {isNgo && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <FormField
-            id="profile-contact-person"
-            name="contactPerson"
-            label="Contact person"
-            value={formData.contactPerson}
-            onChange={handleChange}
-            placeholder="Primary NGO contact name"
-            icon={User}
-          />
-          <FormField
-            id="profile-org-reg-id"
-            name="orgRegId"
-            label="Organization registration ID"
-            value={formData.orgRegId}
-            onChange={handleChange}
-            placeholder="Optional registration ID"
-            optional
-          />
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <FormField
+              id="profile-contact-person"
+              name="contactPerson"
+              label="Contact person"
+              value={formData.contactPerson}
+              onChange={handleChange}
+              placeholder="Primary NGO contact name"
+              icon={User}
+            />
+            <FormField
+              id="profile-org-reg-id"
+              name="orgRegId"
+              label="Organization registration ID"
+              value={formData.orgRegId}
+              onChange={handleChange}
+              placeholder="Optional registration ID"
+              optional
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <FormField
+              id="profile-service-radius"
+              name="serviceRadiusKm"
+              type="number"
+              label="Service radius (km)"
+              value={formData.serviceRadiusKm}
+              onChange={handleChange}
+              placeholder="e.g. 25"
+              optional
+            />
+            <div>
+              <label
+                htmlFor="profile-pickup-cap"
+                className="font-winter-mono mb-1.5 block text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase"
+              >
+                Pickup capability
+              </label>
+              <select
+                id="profile-pickup-cap"
+                name="pickupCapability"
+                value={formData.pickupCapability}
+                onChange={handleChange}
+                className="w-full rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3.5 py-2.5 text-sm text-[var(--wh-ink-primary)] focus:border-[#2563eb] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                <option value="FULL_PICKUP">Full Pickup (Volunteers &amp; Vehicle)</option>
+                <option value="LOCAL_ONLY">Local Pickup Only</option>
+                <option value="FLEXIBLE">Flexible Pickup / Drop-off</option>
+                <option value="DROP_OFF_ONLY">Drop-off Only (No Pickup)</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <FormField
+              id="profile-latitude"
+              name="latitude"
+              label="Shelter latitude (optional)"
+              value={formData.latitude}
+              onChange={handleChange}
+              placeholder="e.g. -33.8688"
+              optional
+            />
+            <FormField
+              id="profile-longitude"
+              name="longitude"
+              label="Shelter longitude (optional)"
+              value={formData.longitude}
+              onChange={handleChange}
+              placeholder="e.g. 151.2093"
+              optional
+            />
+          </div>
+        </div>
+      )}
+
+      {isVolunteer && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="profile-vol-status"
+                className="font-winter-mono mb-1.5 block text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase"
+              >
+                Dispatch Availability
+              </label>
+              <select
+                id="profile-vol-status"
+                name="volunteerAvailabilityStatus"
+                value={formData.volunteerAvailabilityStatus}
+                onChange={handleChange}
+                className="w-full rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3.5 py-2.5 text-sm text-[var(--wh-ink-primary)] focus:border-[#2563eb] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                <option value="AVAILABLE">Available for Pickups</option>
+                <option value="BUSY">Busy (Limited)</option>
+                <option value="UNAVAILABLE">Unavailable / Paused</option>
+              </select>
+            </div>
+            <FormField
+              id="profile-transport-type"
+              name="transportType"
+              label="Transport Type"
+              value={formData.transportType}
+              onChange={handleChange}
+              placeholder="e.g. Car, Van, Bike, Foot"
+              optional
+            />
+            <FormField
+              id="profile-capacity"
+              name="carryingCapacity"
+              label="Carrying Capacity"
+              value={formData.carryingCapacity}
+              onChange={handleChange}
+              placeholder="e.g. 25 kg / 15 blankets"
+              optional
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <FormField
+              id="profile-transport"
+              name="transportAvailability"
+              label="Transport Notes"
+              value={formData.transportAvailability}
+              onChange={handleChange}
+              placeholder="e.g. SUV trunk available"
+              optional
+            />
+            <FormField
+              id="profile-availability"
+              name="availability"
+              label="Preferred Schedule"
+              value={formData.availability}
+              onChange={handleChange}
+              placeholder="e.g. Weekends, Evenings"
+              optional
+            />
+            <FormField
+              id="profile-skills"
+              name="skills"
+              label="Skills"
+              value={formData.skills}
+              onChange={handleChange}
+              placeholder="e.g. Heavy lifting, Sorting"
+              optional
+            />
+          </div>
         </div>
       )}
 
