@@ -48,10 +48,6 @@ export function fetchNgoVolunteers({
   return authedJsonRequest(`/ngo/volunteers${suffix}`, { method: 'GET' })
 }
 
-export function fetchAvailableVolunteers({ city = '' } = {}) {
-  return fetchNgoVolunteers({ city })
-}
-
 export function fetchMyAllocations() {
   return authedJsonRequest('/allocations', { method: 'GET' })
 }
@@ -76,10 +72,6 @@ export function acceptDonationAsNgo(
     method: 'POST',
     body: JSON.stringify(payload),
   })
-}
-
-export function submitNgoDonationRequest(donationId, { requestedQuantity, message, requirementId = '' }) {
-  return acceptDonationAsNgo(donationId, { requestedQuantity, message, requirementId })
 }
 
 export function assignVolunteerToAllocation(allocationId, volunteerId) {

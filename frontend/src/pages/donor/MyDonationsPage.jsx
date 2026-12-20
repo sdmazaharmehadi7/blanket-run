@@ -221,7 +221,7 @@ export function MyDonationsPage({ initialCreate = false }) {
                         Details
                       </button>
                       <Link
-                        to={`/donor/tracking?donationId=${encodeURIComponent(item.donationId)}`}
+                        to={`/donor/tracking?donationId=${encodeURIComponent(item.donationId)}#donation-tracking-timeline`}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-100"
                       >
                         <Truck className="h-3.5 w-3.5" />
@@ -258,51 +258,36 @@ export function MyDonationsPage({ initialCreate = false }) {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setViewing(item)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3 py-1.5 text-xs font-semibold text-[var(--wh-ink-primary)] hover:bg-white"
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      Details
-                    </button>
-                    <Link
-                      to={`/donor/tracking?donationId=${encodeURIComponent(item.donationId)}#donation-tracking-timeline`}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-100"
-                    >
-                      <Truck className="h-3.5 w-3.5" />
-                      View Tracking
-                    </Link>
-                    {isAvailable && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowCreate(false)
-                            setEditing(item)
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3 py-1.5 text-xs font-semibold text-[var(--wh-ink-primary)] hover:bg-white"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleCancelDonation(item)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Ban className="h-3.5 w-3.5" />
-                          )}
-                          Cancel
-                        </button>
-                      </>
-                    )}
-                  </div>
+                  <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    <DataField
+                      icon={Package}
+                      label="Quantities"
+                      value={`${item.quantity} ${item.unit} donated`}
+                      hint={`${item.quantityAvailable ?? 0} available · ${item.quantityAllocated ?? 0} allocated · ${item.quantityDelivered ?? 0} delivered`}
+                    />
+                    <DataField
+                      icon={MapPin}
+                      label="Pickup Location"
+                      value={item.city}
+                      hint={item.pickupAvailability}
+                    />
+                    <DataField
+                      icon={Building2}
+                      label="Accepted NGO(s)"
+                      value={ngoNames.length > 0 ? ngoNames.join(', ') : 'Awaiting match'}
+                      hint={
+                        itemAllocs.length > 0
+                          ? `${itemAllocs.length} allocation${itemAllocs.length === 1 ? '' : 's'}`
+                          : undefined
+                      }
+                    />
+                    <DataField
+                      icon={Calendar}
+                      label="Donation Date"
+                      value={item.createdAt ? new Date(item.createdAt).toLocaleDateString() : '—'}
+                      hint={item.createdAt ? new Date(item.createdAt).toLocaleTimeString() : undefined}
+                    />
+                  </dl>
                 </div>
               )
             })}

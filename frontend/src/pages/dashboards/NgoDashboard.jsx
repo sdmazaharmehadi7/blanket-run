@@ -361,7 +361,7 @@ export function NgoDashboard({ section = 'overview' }) {
                 {apiErrors.join(', ')}.
               </p>
               <p className="mt-1 text-[11px] font-normal text-rose-800">
-                If using the deployed AWS API Gateway, verify the updated SAM change set with the `/ngo/*` routes has been deployed, or point `VITE_API_BASE_URL` to your local API server (`http://127.0.0.1:3001`) for local testing.
+                Check your connection or use Refresh above to retry once the service is reachable.
               </p>
             </div>
           </div>

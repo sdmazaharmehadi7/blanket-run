@@ -5,7 +5,9 @@ import { runWithGetQueueAndRetry } from './httpQueue'
 export async function authedJsonRequest(path, options = {}) {
   const baseUrl = getApiBaseUrl()
   if (!baseUrl) {
-    throw new Error('Backend API URL (VITE_API_BASE_URL) is not configured yet.')
+    const err = new Error('Backend API URL (VITE_API_BASE_URL) is not configured yet.')
+    err.code = 'API_NOT_CONFIGURED'
+    throw err
   }
 
   const session = await fetchAuthSession()
