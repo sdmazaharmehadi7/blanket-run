@@ -1,3 +1,4 @@
+import { ShieldCheck } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 import { BrandMark } from '../branding/MissionShowcase'
 import { SnowControls } from '../snow/SnowControls'
@@ -45,7 +46,16 @@ export function TopNav() {
         </nav>
       </div>
 
-      <SnowControls />
+      <div className="flex items-center gap-2">
+        <SnowControls />
+        <Link
+          to="/admin/login"
+          className="font-winter-mono inline-flex items-center gap-1.5 rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/30"
+        >
+          <ShieldCheck className="h-3 w-3 text-[#1d4ed8]" />
+          Admin Login
+        </Link>
+      </div>
     </header>
   )
 }

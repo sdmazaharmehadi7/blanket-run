@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
   CheckCheck,
   CheckCircle2,
-  Loader2,
+  ClipboardList,
   MapPin,
   Search,
+  Sparkles,
+  Truck,
 } from 'lucide-react'
 import {
   acceptDonationAsNgo,
@@ -46,6 +49,19 @@ import { NgoAcceptedDonationsPanel } from '../../components/ngo/NgoAcceptedDonat
 import { NgoMatchesPanel } from '../../components/ngo/NgoMatchesPanel'
 import { NgoRequirementsPanel } from '../../components/ngo/NgoRequirementsPanel'
 import { NgoVolunteerDiscoveryPanel } from '../../components/ngo/NgoVolunteerDiscoveryPanel'
+import {
+  FeedbackBanner,
+  LoadingState,
+  MetricStatCard,
+  StatusBadge,
+} from '../../components/ui/UiPrimitives'
+import {
+  invalidateAfterNgoAllocationAction,
+  invalidateAfterNgoRequirementChange,
+  invalidateNotificationsCache,
+} from '../../query/cacheInvalidation'
+import { CACHE_POLICIES, queryKeys } from '../../query/queryClient'
+import { useAuthCacheScope } from '../../query/useQueryScope'
 
 const SECTION_HEADERS = {
   overview: {
@@ -95,165 +111,186 @@ const SECTION_HEADERS = {
   },
 }
 
-function summarizeSettledErrors(results) {
-  const names = [
-    'GET /ngo/matches',
-    'GET /donations/discover',
-    'GET /allocations',
-    'GET /ngo/requirements',
-    'GET /ngo/volunteers',
-    'GET /notifications',
-    'GET /ngo/claims',
-  ]
+function summarizeQueryErrors(entries) {
   const failed = []
-  results.forEach((res, idx) => {
-    if (res.status === 'rejected') {
-      const reason = res.reason
+  entries.forEach(([name, query]) => {
+    if (query.isError && !query.data) {
+      const reason = query.error
       const codeInfo = reason?.status ? `HTTP ${reason.status}` : reason?.message || 'Error'
-      failed.push(`${names[idx]} (${codeInfo})`)
+      failed.push(`${name} (${codeInfo})`)
     }
   })
   return failed
 }
 
+const DEFAULT_MATCH_FILTERS = {
+  category: '',
+  city: '',
+  matchQuality: '',
+  urgency: '',
+  minQuantity: '',
+  sortBy: 'best_match',
+}
+
+const DEFAULT_VOL_FILTERS = {
+  city: '',
+  transport: '',
+  availability: '',
+  skill: '',
+}
+
 export function NgoDashboard({ section = 'overview' }) {
   const { profile } = useAuth()
   const navigate = useNavigate()
+  const qc = useQueryClient()
+  const { userId, enabled } = useAuthCacheScope()
 
-  const [matches, setMatches] = useState([])
-  const [donations, setDonations] = useState([])
-  const [allocations, setAllocations] = useState([])
-  const [requirements, setRequirements] = useState([])
-  const [volunteers, setVolunteers] = useState([])
-  const [claims, setClaims] = useState([])
   const [selectedClaimsAllocId, setSelectedClaimsAllocId] = useState('')
-  const [notifications, setNotifications] = useState([])
-  const [unreadCount, setUnreadCount] = useState(0)
-
-  const [matchFilters, setMatchFilters] = useState({
-    category: '',
-    city: '',
-    matchQuality: '',
-    urgency: '',
-    minQuantity: '',
-    sortBy: 'best_match',
-  })
+  const [matchFilters, setMatchFilters] = useState(DEFAULT_MATCH_FILTERS)
+  const [appliedMatchFilters, setAppliedMatchFilters] = useState(DEFAULT_MATCH_FILTERS)
   const [discoverCity, setDiscoverCity] = useState('')
   const [discoverCategory, setDiscoverCategory] = useState('')
-  const [volFilters, setVolFilters] = useState({
-    city: '',
-    transport: '',
-    availability: '',
-    skill: '',
-  })
+  const [appliedDiscover, setAppliedDiscover] = useState({ city: '', category: '' })
+  const [volFilters, setVolFilters] = useState(DEFAULT_VOL_FILTERS)
+  const [appliedVolFilters, setAppliedVolFilters] = useState(DEFAULT_VOL_FILTERS)
 
-  const [loading, setLoading] = useState(true)
-  const [matchesLoading, setMatchesLoading] = useState(false)
-  const [volsLoading, setVolsLoading] = useState(false)
   const [busyId, setBusyId] = useState('')
   const [feedback, setFeedback] = useState(null)
-  const [apiErrors, setApiErrors] = useState([])
 
   const [acceptTarget, setAcceptTarget] = useState(null)
   const [acceptReqId, setAcceptReqId] = useState('')
-
   const [selectedDonationId, setSelectedDonationId] = useState('')
-  const [trackingResult, setTrackingResult] = useState(null)
 
-  const applySettledResults = useCallback((results) => {
-    const [mRes, dRes, aRes, rRes, vRes, nRes, cRes] = results
-    if (mRes.status === 'fulfilled') setMatches(mRes.value.matches || [])
-    if (dRes.status === 'fulfilled') setDonations(dRes.value.donations || [])
-    if (aRes.status === 'fulfilled') setAllocations(aRes.value.allocations || [])
-    if (rRes.status === 'fulfilled') setRequirements(rRes.value.requirements || [])
-    if (vRes.status === 'fulfilled') setVolunteers(vRes.value.volunteers || [])
-    if (nRes.status === 'fulfilled') {
-      setNotifications(nRes.value.notifications || [])
-      setUnreadCount(Number(nRes.value.unreadCount || 0))
-    }
-    if (cRes?.status === 'fulfilled') setClaims(cRes.value.claims || [])
-    setApiErrors(summarizeSettledErrors(results))
-  }, [])
+  const matchesQuery = useQuery({
+    queryKey: queryKeys.ngoMatches(userId, appliedMatchFilters),
+    queryFn: () => fetchNgoMatches(appliedMatchFilters),
+    enabled: enabled && ['overview', 'matches'].includes(section),
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
 
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    const results = await Promise.allSettled([
-      fetchNgoMatches(matchFilters),
+  const discoverQuery = useQuery({
+    queryKey: queryKeys.ngoDiscover(userId, appliedDiscover),
+    queryFn: () =>
       discoverAvailableDonations({
-        city: discoverCity,
-        category: discoverCategory,
+        city: appliedDiscover.city,
+        category: appliedDiscover.category,
         limit: 30,
       }),
-      fetchMyAllocations(),
-      fetchNgoRequirements(),
-      fetchNgoVolunteers(volFilters),
-      fetchNotifications({ limit: 30 }),
-      fetchNgoClaims({}),
-    ])
-    applySettledResults(results)
-    setLoading(false)
-  }, [applySettledResults, discoverCategory, discoverCity, matchFilters, volFilters])
+    enabled: enabled && section === 'discover',
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
 
-  useEffect(() => {
-    let active = true
-    Promise.allSettled([
-      fetchNgoMatches({ sortBy: 'best_match' }),
-      discoverAvailableDonations({ limit: 30 }),
-      fetchMyAllocations(),
-      fetchNgoRequirements(),
-      fetchNgoVolunteers({}),
-      fetchNotifications({ limit: 30 }),
-      fetchNgoClaims({}),
-    ]).then((results) => {
-      if (!active) return
-      applySettledResults(results)
-      setLoading(false)
-    })
-    return () => {
-      active = false
-    }
-  }, [applySettledResults])
+  const allocationsQuery = useQuery({
+    queryKey: queryKeys.ngoAllocations(userId),
+    queryFn: () => fetchMyAllocations(),
+    enabled: enabled && ['overview', 'accepted', 'volunteers', 'tracking'].includes(section),
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
+
+  const requirementsQuery = useQuery({
+    queryKey: queryKeys.ngoRequirements(userId),
+    queryFn: () => fetchNgoRequirements(),
+    enabled:
+      enabled && ['overview', 'matches', 'discover', 'accepted', 'requirements'].includes(section),
+    staleTime: CACHE_POLICIES.MEDIUM,
+  })
+
+  const volunteersQuery = useQuery({
+    queryKey: queryKeys.ngoVolunteers(userId, appliedVolFilters),
+    queryFn: () => fetchNgoVolunteers(appliedVolFilters),
+    enabled: enabled && section === 'volunteers',
+    staleTime: CACHE_POLICIES.MEDIUM,
+  })
+
+  const claimsQuery = useQuery({
+    queryKey: queryKeys.ngoClaims(userId, {}),
+    queryFn: () => fetchNgoClaims({}),
+    enabled: enabled && ['accepted', 'volunteers'].includes(section),
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
+
+  const notifQuery = useQuery({
+    queryKey: queryKeys.notifications(userId, 'NGO', 30),
+    queryFn: () => fetchNotifications({ limit: 30 }),
+    enabled: enabled && section === 'notifications',
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
+
+  const matches = matchesQuery.data?.matches || []
+  const donations = discoverQuery.data?.donations || []
+  const allocations = allocationsQuery.data?.allocations || []
+  const requirements = requirementsQuery.data?.requirements || []
+  const volunteers = volunteersQuery.data?.volunteers || []
+  const claims = claimsQuery.data?.claims || []
+  const notifications = notifQuery.data?.notifications || []
+  const unreadCount = Number(notifQuery.data?.unreadCount || 0)
 
   const trackingDonationId =
     selectedDonationId && allocations.some((a) => a.donationId === selectedDonationId)
       ? selectedDonationId
       : allocations[0]?.donationId || ''
 
-  useEffect(() => {
-    if (!trackingDonationId) return
-    let active = true
-    fetchDonationTracking(trackingDonationId)
-      .then((data) => {
-        if (active) setTrackingResult({ donationId: trackingDonationId, data, error: '' })
-      })
-      .catch((err) => {
-        if (active) {
-          setTrackingResult({
-            donationId: trackingDonationId,
-            data: null,
-            error: err?.message || 'Unable to load live tracking timeline.',
-          })
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [trackingDonationId, allocations])
+  const trackingQuery = useQuery({
+    queryKey: queryKeys.tracking(userId, 'NGO', trackingDonationId),
+    queryFn: () => fetchDonationTracking(trackingDonationId),
+    enabled: Boolean(enabled && section === 'tracking' && trackingDonationId),
+    staleTime: CACHE_POLICIES.TRACKING,
+  })
 
   const trackingLoading =
-    Boolean(trackingDonationId) && trackingResult?.donationId !== trackingDonationId
-  const tracking =
-    trackingResult?.donationId === trackingDonationId ? trackingResult.data : null
+    Boolean(trackingDonationId) && trackingQuery.isPending && !trackingQuery.data
+  const tracking = trackingQuery.data || null
   const trackingError =
-    trackingResult?.donationId === trackingDonationId ? trackingResult.error : ''
+    !trackingQuery.data && trackingQuery.error
+      ? trackingQuery.error.message || 'Unable to load live tracking timeline.'
+      : ''
 
-  const runAction = async (id, fn, okText) => {
+  const matchesLoading = matchesQuery.isPending && !matchesQuery.data
+  const volsLoading = volunteersQuery.isPending && !volunteersQuery.data
+  const loadingBySection = {
+    overview:
+      (matchesQuery.isPending && !matchesQuery.data) ||
+      (requirementsQuery.isPending && !requirementsQuery.data) ||
+      (allocationsQuery.isPending && !allocationsQuery.data),
+    matches: matchesLoading,
+    discover: discoverQuery.isPending && !discoverQuery.data,
+    accepted:
+      (allocationsQuery.isPending && !allocationsQuery.data) ||
+      (claimsQuery.isPending && !claimsQuery.data),
+    requirements: requirementsQuery.isPending && !requirementsQuery.data,
+    volunteers:
+      (claimsQuery.isPending && !claimsQuery.data) ||
+      (allocationsQuery.isPending && !allocationsQuery.data) ||
+      volsLoading,
+    tracking: allocationsQuery.isPending && !allocationsQuery.data,
+    notifications: notifQuery.isPending && !notifQuery.data,
+    profile: false,
+  }
+  const loading = Boolean(loadingBySection[section])
+
+  const apiErrors = summarizeQueryErrors([
+    ['GET /ngo/matches', matchesQuery],
+    ['GET /donations/discover', discoverQuery],
+    ['GET /allocations', allocationsQuery],
+    ['GET /ngo/requirements', requirementsQuery],
+    ['GET /ngo/volunteers', volunteersQuery],
+    ['GET /notifications', notifQuery],
+    ['GET /ngo/claims', claimsQuery],
+  ])
+
+  const runAction = async (id, fn, okText, kind = 'allocation', donationId = '') => {
     setBusyId(id)
     setFeedback(null)
     try {
       await fn()
       setFeedback({ type: 'success', text: okText })
-      await loadAll()
+      if (kind === 'requirement') {
+        await invalidateAfterNgoRequirementChange(qc, userId)
+      } else if (kind === 'notification') {
+        await invalidateNotificationsCache(qc, userId, 'NGO')
+      } else {
+        await invalidateAfterNgoAllocationAction(qc, userId, donationId)
+      }
       return true
     } catch (err) {
       setFeedback({ type: 'error', text: err?.message || 'Action failed.' })
@@ -264,34 +301,18 @@ export function NgoDashboard({ section = 'overview' }) {
   }
 
   const handleApplyMatchFilters = async (nextFilters) => {
-    setMatchesLoading(true)
-    try {
-      const res = await fetchNgoMatches(nextFilters)
-      setMatches(res.matches || [])
-      setApiErrors((prev) => prev.filter((item) => !item.startsWith('GET /ngo/matches')))
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err?.message || 'Unable to load donation matches.',
-      })
-    } finally {
-      setMatchesLoading(false)
+    setMatchFilters(nextFilters)
+    setAppliedMatchFilters(nextFilters)
+    if (JSON.stringify(nextFilters) === JSON.stringify(appliedMatchFilters)) {
+      await matchesQuery.refetch()
     }
   }
 
   const handleApplyVolunteerFilters = async (nextFilters) => {
-    setVolsLoading(true)
-    try {
-      const res = await fetchNgoVolunteers(nextFilters)
-      setVolunteers(res.volunteers || [])
-      setApiErrors((prev) => prev.filter((item) => !item.startsWith('GET /ngo/volunteers')))
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err?.message || 'Unable to load volunteer directory.',
-      })
-    } finally {
-      setVolsLoading(false)
+    setVolFilters(nextFilters)
+    setAppliedVolFilters(nextFilters)
+    if (JSON.stringify(nextFilters) === JSON.stringify(appliedVolFilters)) {
+      await volunteersQuery.refetch()
     }
   }
 
@@ -305,6 +326,8 @@ export function NgoDashboard({ section = 'overview' }) {
       'accept-modal',
       () => acceptDonationAsNgo(donationId, payload),
       'Donation accepted atomically! Donor pickup details are now available in Accepted Donations.',
+      'allocation',
+      donationId,
     )
     if (ok) {
       setAcceptTarget(null)
@@ -346,20 +369,8 @@ export function NgoDashboard({ section = 'overview' }) {
       )}
 
       {feedback && (
-        <div
-          role="status"
-          className={`mb-5 flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium ${
-            feedback.type === 'error'
-              ? 'border-rose-200 bg-rose-50 text-rose-800'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-          }`}
-        >
-          {feedback.type === 'error' ? (
-            <AlertCircle className="h-4 w-4 shrink-0" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
+        <div className="mb-5">
+          <FeedbackBanner feedback={feedback} />
         </div>
       )}
 
@@ -367,50 +378,37 @@ export function NgoDashboard({ section = 'overview' }) {
       {section === 'overview' && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <div data-snow className="wh-glass-card rounded-2xl p-4">
-              <div className="font-winter-mono text-[10.5px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Active Requirements
-              </div>
-              <div className="font-winter-display mt-1 text-2xl font-black text-[var(--wh-ink-primary)]">
-                {activeRequirementsCount}
-              </div>
-              <div className="mt-1 text-xs text-[var(--wh-ink-secondary)]">
-                {requirements.length} total posted
-              </div>
-            </div>
-            <div data-snow className="wh-glass-card rounded-2xl p-4">
-              <div className="font-winter-mono text-[10.5px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Matched Donations
-              </div>
-              <div className="font-winter-display mt-1 text-2xl font-black text-[#1d4ed8]">
-                {matches.length}
-              </div>
-              <div className="mt-1 text-xs text-[var(--wh-ink-secondary)]">
-                {matches.filter((m) => m.matchScore >= 70).length} high quality
-              </div>
-            </div>
-            <div data-snow className="wh-glass-card rounded-2xl p-4">
-              <div className="font-winter-mono text-[10.5px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Accepted In Progress
-              </div>
-              <div className="font-winter-display mt-1 text-2xl font-black text-amber-700">
-                {inProgressCount}
-              </div>
-              <div className="mt-1 text-xs text-[var(--wh-ink-secondary)]">
-                Scheduled &amp; in transit
-              </div>
-            </div>
-            <div data-snow className="wh-glass-card rounded-2xl p-4">
-              <div className="font-winter-mono text-[10.5px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Delivered / Completed
-              </div>
-              <div className="font-winter-display mt-1 text-2xl font-black text-emerald-700">
-                {completedCount}
-              </div>
-              <div className="mt-1 text-xs text-[var(--wh-ink-secondary)]">
-                Verified shelter receipts
-              </div>
-            </div>
+            <MetricStatCard
+              label="Active Requirements"
+              value={activeRequirementsCount}
+              helper={`${requirements.length} total posted`}
+              icon={ClipboardList}
+              loading={loading}
+            />
+            <MetricStatCard
+              label="Matched Donations"
+              value={matches.length}
+              helper={`${matches.filter((m) => m.matchScore >= 70).length} high quality`}
+              icon={Sparkles}
+              valueClassName="text-[#1d4ed8]"
+              loading={loading}
+            />
+            <MetricStatCard
+              label="Accepted In Progress"
+              value={inProgressCount}
+              helper="Scheduled & in transit"
+              icon={Truck}
+              valueClassName="text-amber-700"
+              loading={loading}
+            />
+            <MetricStatCard
+              label="Delivered / Completed"
+              value={completedCount}
+              helper="Verified shelter receipts"
+              icon={CheckCircle2}
+              valueClassName="text-emerald-700"
+              loading={loading}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -427,7 +425,7 @@ export function NgoDashboard({ section = 'overview' }) {
                 </Link>
               </div>
               {loading ? (
-                <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
+                <LoadingState message="Loading recommended matches..." />
               ) : matches.length === 0 ? (
                 <p className="text-xs text-[var(--wh-ink-secondary)]">
                   No direct matches yet. Post a requirement or browse Available Donations.
@@ -449,7 +447,11 @@ export function NgoDashboard({ section = 'overview' }) {
                           </span>
                         </div>
                         <p className="mt-0.5 text-[11px] text-[var(--wh-ink-secondary)]">
-                          {m.donation?.quantityAvailable} {m.donation?.unit} · {m.donation?.city}
+                          {m.donation?.quantityAvailable} {m.donation?.unit} available
+                          {Number(m.donation?.quantity || 0) > Number(m.donation?.quantityAvailable || 0)
+                            ? ` (of ${m.donation?.quantity})`
+                            : ''}{' '}
+                          · {m.donation?.city}
                           {m.reasons?.[0] ? ` · ${m.reasons[0]}` : ''}
                         </p>
                       </div>
@@ -484,22 +486,38 @@ export function NgoDashboard({ section = 'overview' }) {
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {requirements.slice(0, 3).map((r) => (
-                    <div
-                      key={r.requirementId}
-                      className="rounded-xl border border-[var(--wh-border-ice)] bg-white/85 p-3"
-                    >
-                      <div className="flex items-center justify-between text-xs font-bold">
-                        <span>{r.itemName}</span>
-                        <span className="font-winter-mono text-[#1d4ed8]">
-                          {r.receivedQuantity}/{r.requiredQuantity} fulfilled
-                        </span>
+                  {requirements.slice(0, 3).map((r) => {
+                    const fulfilled = Number(r.fulfilledQuantity ?? r.receivedQuantity ?? 0)
+                    const required = Number(r.requiredQuantity || 0)
+                    const remaining = Number(r.remainingQuantity ?? Math.max(0, required - fulfilled))
+                    const committed = Number(r.committedQuantity || 0)
+                    const pct =
+                      r.fulfillmentPercentage ??
+                      (required > 0 ? Math.round((fulfilled / required) * 100) : 0)
+                    return (
+                      <div
+                        key={r.requirementId}
+                        className="rounded-xl border border-[var(--wh-border-ice)] bg-white/85 p-3"
+                      >
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span>{r.itemName}</span>
+                          <span className="font-winter-mono text-[#1d4ed8]">
+                            {fulfilled}/{required} fulfilled ({pct}%)
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[var(--wh-ink-secondary)]">
+                          {r.category} · {r.urgency} · {remaining} remaining
+                          {committed > 0 ? ` · ${committed} in progress` : ''} · {r.city}
+                        </p>
+                        <div className="mt-1.5 flex items-center justify-between gap-2">
+                          <StatusBadge status={r.status} />
+                          <span className="font-winter-mono text-[10px] text-slate-500">
+                            {pct}% complete
+                          </span>
+                        </div>
                       </div>
-                      <p className="mt-0.5 text-[11px] text-[var(--wh-ink-secondary)]">
-                        {r.category} · {r.urgency} · {r.city} · Status: {r.status}
-                      </p>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </section>
@@ -534,7 +552,14 @@ export function NgoDashboard({ section = 'overview' }) {
             <form
               onSubmit={(e) => {
                 e.preventDefault()
-                loadAll()
+                const next = { city: discoverCity, category: discoverCategory }
+                setAppliedDiscover(next)
+                if (
+                  next.city === appliedDiscover.city &&
+                  next.category === appliedDiscover.category
+                ) {
+                  discoverQuery.refetch()
+                }
               }}
               className="flex flex-wrap items-center gap-2"
             >
@@ -568,16 +593,18 @@ export function NgoDashboard({ section = 'overview' }) {
           </div>
 
           {loading ? (
-            <div className="flex items-center gap-2 py-6 text-xs text-[var(--wh-ink-secondary)]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-              Loading available donations...
-            </div>
+            <LoadingState message="Loading available donations..." />
           ) : donations.length === 0 ? (
             <p className="rounded-xl border border-dashed border-[var(--wh-border-ice)] bg-white/70 p-6 text-center text-xs text-[var(--wh-ink-secondary)]">
               No available donations found for this filter.
             </p>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Available donations list"
+              className="wh-scrollable-list wh-thin-scrollbar grid grid-cols-1 gap-4 md:grid-cols-2"
+            >
               {donations.map((d) => (
                 <div
                   key={d.donationId}
@@ -590,6 +617,9 @@ export function NgoDashboard({ section = 'overview' }) {
                       </span>
                       <span className="font-winter-mono text-xs font-semibold text-emerald-700">
                         {d.quantityAvailable} {d.unit} available
+                        {Number(d.quantity || 0) > Number(d.quantityAvailable || 0)
+                          ? ` (of ${d.quantity} donated)`
+                          : ''}
                       </span>
                     </div>
                     <h3 className="mt-1.5 text-sm font-extrabold text-[var(--wh-ink-primary)]">
@@ -680,11 +710,11 @@ export function NgoDashboard({ section = 'overview' }) {
               'Pickup cancelled and quantities restored atomically.',
             )
           }
-          onCompleteReceipt={(allocationId) =>
+          onCompleteReceipt={(allocationId, confirmedQuantity) =>
             runAction(
               allocationId,
-              () => completeAllocationReceipt(allocationId),
-              'Receipt confirmed and donation marked COMPLETED.',
+              () => completeAllocationReceipt(allocationId, confirmedQuantity),
+              'Receipt confirmed and shelter fulfillment updated.',
             )
           }
           onViewTracking={(donationId) => {
@@ -706,6 +736,7 @@ export function NgoDashboard({ section = 'overview' }) {
               'req-form',
               () => createNgoRequirement(payload),
               'Shelter requirement created successfully.',
+              'requirement',
             )
           }
           onUpdate={(requirementId, payload) =>
@@ -713,6 +744,7 @@ export function NgoDashboard({ section = 'overview' }) {
               requirementId,
               () => updateNgoRequirement(requirementId, payload),
               'Requirement updated.',
+              'requirement',
             )
           }
           onCloseReq={(requirementId) =>
@@ -720,6 +752,7 @@ export function NgoDashboard({ section = 'overview' }) {
               requirementId,
               () => closeNgoRequirement(requirementId),
               'Requirement closed.',
+              'requirement',
             )
           }
         />
@@ -786,19 +819,13 @@ export function NgoDashboard({ section = 'overview' }) {
           </div>
 
           {loading ? (
-            <div className="flex items-center gap-2 py-4 text-xs text-[var(--wh-ink-secondary)]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-              Loading live tracking timeline...
-            </div>
+            <LoadingState message="Loading live tracking timeline..." />
           ) : allocations.length === 0 ? (
             <p className="rounded-xl border border-dashed border-[var(--wh-border-ice)] bg-white/70 p-6 text-center text-xs text-[var(--wh-ink-secondary)]">
               Accept a donation to track live pickup and shelter delivery milestones.
             </p>
           ) : trackingLoading ? (
-            <div className="flex items-center gap-2 py-4 text-xs text-[var(--wh-ink-secondary)]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-              Loading live tracking timeline...
-            </div>
+            <LoadingState message="Loading live tracking timeline..." />
           ) : trackingError ? (
             <div
               role="alert"
@@ -829,7 +856,12 @@ export function NgoDashboard({ section = 'overview' }) {
               <button
                 type="button"
                 onClick={() =>
-                  runAction('notif-all', () => markAllNotificationsRead(), 'All notifications marked read.')
+                  runAction(
+                    'notif-all',
+                    () => markAllNotificationsRead(),
+                    'All notifications marked read.',
+                    'notification',
+                  )
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-1.5 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-50"
               >
@@ -840,16 +872,18 @@ export function NgoDashboard({ section = 'overview' }) {
           </div>
 
           {loading ? (
-            <div className="flex items-center gap-2 py-4 text-xs text-[var(--wh-ink-secondary)]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-              Loading notifications...
-            </div>
+            <LoadingState message="Loading notifications..." />
           ) : notifications.length === 0 ? (
             <p className="rounded-xl border border-dashed border-[var(--wh-border-ice)] bg-white/70 p-6 text-center text-xs text-[var(--wh-ink-secondary)]">
               No notifications yet.
             </p>
           ) : (
-            <div className="space-y-2.5">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Shelter notifications list"
+              className="wh-scrollable-list wh-thin-scrollbar space-y-2.5"
+            >
               {notifications.map((n) => (
                 <div
                   key={n.notificationId}
@@ -874,6 +908,7 @@ export function NgoDashboard({ section = 'overview' }) {
                           n.notificationId,
                           () => markNotificationRead(n.notificationId),
                           'Notification marked read.',
+                          'notification',
                         )
                       }
                       className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1d4ed8]"

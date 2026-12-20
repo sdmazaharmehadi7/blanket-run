@@ -12,16 +12,7 @@ export function ProtectedRoute({
   const location = useLocation()
 
   if (isLoading) {
-    return (
-      <div className="relative z-10 flex min-h-screen items-center justify-center px-6">
-        <div
-          data-snow
-          className="wh-glass-strong font-winter-mono rounded-2xl px-6 py-4 text-xs font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase"
-        >
-          Verifying session...
-        </div>
-      </div>
-    )
+    return <div className="relative z-10 min-h-screen" aria-busy="true" />
   }
 
   if (!isAuthenticated || !profile) {

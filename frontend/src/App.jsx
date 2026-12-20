@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './auth/AuthContext'
 import { useAuth } from './auth/useAuth'
+import { AppQueryProvider } from './query/QueryProvider'
 import { ProtectedRoute } from './components/auth/ProtectedRoute'
 import { PixelSnowflakeDecor } from './components/snow/PixelSnowflakeDecor'
 import { Login } from './pages/Login'
@@ -35,7 +36,8 @@ export function App() {
 
   return (
     <AuthProvider>
-      <BrowserRouter>
+      <AppQueryProvider>
+        <BrowserRouter>
         <PixelSnowflakeDecor />
         <Routes>
           <Route path="/" element={<Navigate to="/login" replace />} />
@@ -322,6 +324,7 @@ export function App() {
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </BrowserRouter>
+      </AppQueryProvider>
     </AuthProvider>
   )
 }

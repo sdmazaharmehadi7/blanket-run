@@ -29,7 +29,7 @@ DONATIONS_TABLE_NAME = os.environ.get(
 USERS_TABLE_NAME = os.environ.get("USERS_TABLE_NAME", "BlanketRun-Users")
 MAX_VOLUNTEER_CONCURRENT_TASKS = 3
 
-OTP_TTL_SECONDS = 15 * 60
+OTP_TTL_SECONDS = 5 * 60
 OTP_MAX_ATTEMPTS = 5
 
 ACTIVE_ASSIGNED_STATUSES = {
@@ -76,7 +76,14 @@ SCHEDULABLE_STATUSES = {
     "SCHEDULE_CONFIRMED",
     "DELAYED",
 }
-OTP_ELIGIBLE_STATUSES = {"SCHEDULE_CONFIRMED", "ARRIVING", "VOLUNTEER_ARRIVED"}
+OTP_ELIGIBLE_STATUSES = {
+    "VOLUNTEER_ASSIGNED",
+    "PICKUP_SCHEDULED",
+    "SCHEDULE_CONFIRMED",
+    "ARRIVING",
+    "VOLUNTEER_ARRIVED",
+    "DELAYED",
+}
 
 
 class AllocationForbiddenError(Exception):
@@ -258,12 +265,111 @@ def _hash_otp(otp: str, salt: str) -> str:
     ).hex()
 
 
+def _otp_seal_key(salt: str) -> bytes:
+    """Derive a per-OTP sealing key without persisting plaintext OTPs in DynamoDB."""
+    base_secret = os.environ.get("OTP_SEAL_SECRET") or (
+        f"{ALLOCATIONS_TABLE_NAME}:{USERS_TABLE_NAME}:blanket-run-otp-seal-v1"
+    )
+    return hmac.new(base_secret.encode("utf-8"), salt.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _seal_otp_for_donor(otp: str, allocation_id: str, salt: str) -> str:
+    """Encrypt and MAC-authenticate OTP bytes for donor-only dashboard disclosure."""
+    key = _otp_seal_key(salt)
+    iv = secrets.token_bytes(8)
+    mask = hashlib.sha256(key + iv + allocation_id.encode("utf-8")).digest()[: len(otp)]
+    ct = bytes(a ^ b for a, b in zip(otp.encode("utf-8"), mask))
+    mac = hmac.new(key, b"v1|" + iv + allocation_id.encode("utf-8") + ct, hashlib.sha256).hexdigest()[:32]
+    return f"v1:{iv.hex()}:{ct.hex()}:{mac}"
+
+
+def _unseal_otp_for_donor(sealed: str, allocation_id: str, salt: str) -> str | None:
+    """Verify MAC and decrypt donor-only OTP; returns None if missing/tampered."""
+    if not sealed or not salt or not isinstance(sealed, str):
+        return None
+    parts = sealed.split(":")
+    if len(parts) != 4 or parts[0] != "v1":
+        return None
+    try:
+        iv = bytes.fromhex(parts[1])
+        ct = bytes.fromhex(parts[2])
+        mac = parts[3]
+    except ValueError:
+        return None
+    key = _otp_seal_key(salt)
+    expected_mac = hmac.new(
+        key, b"v1|" + iv + allocation_id.encode("utf-8") + ct, hashlib.sha256
+    ).hexdigest()[:32]
+    if not hmac.compare_digest(mac, expected_mac):
+        return None
+    mask = hashlib.sha256(key + iv + allocation_id.encode("utf-8")).digest()[: len(ct)]
+    try:
+        plain = bytes(a ^ b for a, b in zip(ct, mask)).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return plain if re.fullmatch(r"\d{6}", plain) else None
+
+
+def _dispatch_otp_external_if_configured(
+    *,
+    donor: dict,
+    otp: str,
+    allocation: dict,
+    expires_at: str,
+) -> None:
+    """Optionally notify Donor via SNS/SES if explicitly configured, never logging plaintext OTP."""
+    topic_arn = os.environ.get("OTP_SNS_TOPIC_ARN", "").strip()
+    ses_from = os.environ.get("OTP_SES_FROM_EMAIL", "").strip()
+    donor_email = str(donor.get("email") or "").strip()
+    title = str(allocation.get("donationTitle") or "your donation")
+
+    if topic_arn:
+        try:
+            import boto3
+
+            sns = boto3.client("sns")
+            sns.publish(
+                TopicArn=topic_arn,
+                Subject="Blanket Run Pickup Verification OTP",
+                Message=(
+                    f"Your single-use pickup OTP for \"{title}\" is {otp}. "
+                    f"Valid for 5 minutes (until {expires_at})."
+                ),
+            )
+        except Exception:
+            logger.warning("Optional SNS OTP notification dispatch skipped/failed.")
+
+    if ses_from and donor_email:
+        try:
+            import boto3
+
+            ses = boto3.client("ses")
+            ses.send_email(
+                Source=ses_from,
+                Destination={"ToAddresses": [donor_email]},
+                Message={
+                    "Subject": {"Data": "Blanket Run Pickup Verification OTP"},
+                    "Body": {
+                        "Text": {
+                            "Data": (
+                                f"Your single-use pickup OTP for \"{title}\" is {otp}. "
+                                f"Share this code in person only with the arriving volunteer. "
+                                f"Valid for 5 minutes."
+                            )
+                        }
+                    },
+                },
+            )
+        except Exception:
+            logger.warning("Optional SES OTP notification dispatch skipped/failed.")
+
+
 def _sanitize_allocation(alloc: dict, *, viewer_id: str) -> dict:
     """Strip OTP secrets and redact private pickupAddress from unauthorized viewers."""
     out = {
         k: v
         for k, v in alloc.items()
-        if k not in {"otpHash", "otpSalt"}
+        if k not in {"otpHash", "otpSalt", "otpSealed"}
     }
     status = str(out.get("status", ""))
     is_donor = viewer_id == out.get("donorId")
@@ -279,14 +385,70 @@ def _sanitize_allocation(alloc: dict, *, viewer_id: str) -> dict:
         out["pickupAddress"] = ""
         out["donorPhone"] = ""
 
-    out["otpState"] = {
-        "issued": bool(alloc.get("otpHash")),
+    issued = bool(alloc.get("otpHash"))
+    used = bool(alloc.get("otpUsed", False))
+    expires_at = str(alloc.get("otpExpiresAt", "") or "")
+    attempts = int(alloc.get("otpAttempts", 0))
+    max_attempts = int(alloc.get("otpMaxAttempts", OTP_MAX_ATTEMPTS))
+    verified = status in {"OTP_VERIFIED", "COLLECTED", "IN_TRANSIT", "DELIVERED", "COMPLETED"} or bool(
+        alloc.get("otpVerifiedAt")
+    )
+    expired = False
+    if issued and not used and expires_at:
+        try:
+            expired = _now_dt() > datetime.fromisoformat(expires_at)
+        except ValueError:
+            expired = True
+
+    otp_state = {
+        "requested": bool(alloc.get("otpRequestedAt") or issued),
+        "requestedAt": alloc.get("otpRequestedAt", ""),
+        "requestedBy": alloc.get("otpRequestedBy", ""),
+        "issued": issued,
         "issuedAt": alloc.get("otpIssuedAt", ""),
-        "expiresAt": alloc.get("otpExpiresAt", ""),
-        "attempts": int(alloc.get("otpAttempts", 0)),
-        "maxAttempts": int(alloc.get("otpMaxAttempts", OTP_MAX_ATTEMPTS)),
-        "used": bool(alloc.get("otpUsed", False)),
+        "expiresAt": expires_at,
+        "expired": expired,
+        "attempts": attempts,
+        "maxAttempts": max_attempts,
+        "used": used,
+        "verified": verified,
+        "verifiedAt": alloc.get("otpVerifiedAt", ""),
     }
+    if (
+        is_donor
+        and issued
+        and not used
+        and not expired
+        and attempts < max_attempts
+        and alloc.get("otpSealed")
+    ):
+        unsealed = _unseal_otp_for_donor(
+            alloc.get("otpSealed", ""),
+            str(alloc.get("allocationId", "")),
+            str(alloc.get("otpSalt", "")),
+        )
+        if unsealed:
+            otp_state["donorOtp"] = unsealed
+
+    out.setdefault("requestedQty", int(out.get("allocatedQty", 0) or 0))
+    out["allocatedQty"] = int(out.get("allocatedQty", 0) or 0)
+    out["collectedQty"] = int(
+        out.get(
+            "collectedQty",
+            out["allocatedQty"]
+            if status in {"COLLECTED", "IN_TRANSIT", "DELIVERED", "COMPLETED"}
+            else 0,
+        )
+        or 0
+    )
+    out["deliveredQty"] = int(
+        out.get("deliveredQty", out["allocatedQty"] if status == "COMPLETED" else 0)
+        or 0
+    )
+    if out.get("originalDonationQty") is not None:
+        out["originalDonationQty"] = int(out["originalDonationQty"])
+
+    out["otpState"] = otp_state
     return out
 
 
@@ -431,6 +593,7 @@ def discover_available_donations(
             "quantity": int(row.get("quantity", 0)),
             "quantityAvailable": int(row.get("quantityAvailable", 0)),
             "quantityAllocated": int(row.get("quantityAllocated", 0)),
+            "quantityDelivered": int(row.get("quantityDelivered", 0) or 0),
             "unit": row.get("unit", "pieces"),
             "condition": row.get("condition", ""),
             "city": row.get("city", ""),
@@ -606,9 +769,12 @@ def accept_donation_as_ngo(
             raise AllocationNotFoundError("Linked NGO requirement not found.")
         if req_item.get("ngoId") != ngo_id:
             raise AllocationForbiddenError("You do not own the linked requirement.")
-        if req_item.get("status") != "ACTIVE" or int(req_item.get("remainingQuantity", 0)) < requested_qty:
+        rem_need = int(req_item.get("remainingQuantity", 0) or 0)
+        committed_qty = int(req_item.get("committedQuantity", 0) or 0)
+        open_need = max(0, rem_need - committed_qty)
+        if req_item.get("status") != "ACTIVE" or rem_need < requested_qty or open_need < requested_qty:
             raise AllocationConflictError(
-                "Linked requirement is not active or has fewer remaining units needed."
+                "Linked requirement is not active or has fewer open remaining units needed."
             )
 
     donor = get_user_by_id(donation["donorId"], table=users_table) or {}
@@ -645,8 +811,12 @@ def accept_donation_as_ngo(
         "ngoCity": ngo.get("city", ""),
         "ngoAddress": ngo.get("address", ""),
         "ngoPhone": ngo.get("phone", ""),
+        "originalDonationQty": int(donation.get("quantity", avail_qty) or avail_qty),
         "requestedQty": requested_qty,
         "allocatedQty": requested_qty,
+        "collectedQty": 0,
+        "deliveredQty": 0,
+        "requirementFulfilledRecorded": False,
         "message": message,
         "rejectionReason": "",
         "status": "ACCEPTED",
@@ -721,36 +891,33 @@ def accept_donation_as_ngo(
     ]
 
     if req_item:
-        new_rem = int(req_item.get("remainingQuantity", 0)) - requested_qty
-        new_rec = int(req_item.get("receivedQuantity", 0)) + requested_qty
-        new_req_status = "FULFILLED" if new_rem == 0 else "ACTIVE"
+        cur_committed = int(req_item.get("committedQuantity", 0) or 0)
+        new_committed = cur_committed + requested_qty
         tx_items.append(
             {
                 "Update": {
                     "TableName": REQUIREMENTS_TABLE_NAME,
                     "Key": {"requirementId": requirement_id},
-                    "UpdateExpression": (
-                        "SET #rem = :newRem, #rec = :newRec, #s = :newReqSt, #ua = :now"
-                    ),
+                    "UpdateExpression": "SET #cm = :newCommitted, #ua = :now",
                     "ExpressionAttributeNames": {
                         "#n": "ngoId",
                         "#s": "status",
                         "#rem": "remainingQuantity",
-                        "#rec": "receivedQuantity",
+                        "#cm": "committedQuantity",
                         "#ua": "updatedAt",
                     },
                     "ExpressionAttributeValues": {
                         ":ngoId": ngo_id,
                         ":active": "ACTIVE",
                         ":reqQty": requested_qty,
-                        ":newRem": new_rem,
-                        ":newRec": new_rec,
-                        ":newReqSt": new_req_status,
+                        ":curCommitted": cur_committed,
+                        ":newCommitted": new_committed,
                         ":now": now,
                     },
                     "ConditionExpression": (
                         "attribute_exists(requirementId) AND #n = :ngoId "
-                        "AND #s = :active AND #rem >= :reqQty"
+                        "AND #s = :active AND #rem >= :reqQty "
+                        "AND (attribute_not_exists(#cm) OR #cm = :curCommitted)"
                     ),
                 }
             }
@@ -1283,6 +1450,16 @@ def _release_assignment_internal(
         "#ac": "approvedClaimId",
         "#crs": "cancellationRequestStatus",
         "#crr": "cancellationReason",
+        "#oh": "otpHash",
+        "#os": "otpSalt",
+        "#osld": "otpSealed",
+        "#oi": "otpIssuedAt",
+        "#oe": "otpExpiresAt",
+        "#orq": "otpRequestedAt",
+        "#orb": "otpRequestedBy",
+        "#oa": "otpAttempts",
+        "#ou": "otpUsed",
+        "#ov": "otpVerifiedAt",
         "#tl": "timeline",
         "#ua": "updatedAt",
     }
@@ -1294,6 +1471,8 @@ def _release_assignment_internal(
         ":nextVer": expected_ver + 1,
         ":approvedCan": "APPROVED",
         ":empty": "",
+        ":true": True,
+        ":zero": 0,
         ":tl": new_timeline,
         ":now": now,
     }
@@ -1316,9 +1495,10 @@ def _release_assignment_internal(
         resp = atbl.update_item(
             Key={"allocationId": alloc["allocationId"]},
             UpdateExpression=(
-                "REMOVE #vid, #crid, #ac "
+                "REMOVE #vid, #crid, #ac, #oh, #os, #osld, #oi, #oe, #orq, #orb "
                 "SET #vn = :empty, #vp = :empty, #vv = :empty, "
                 "#as = :reassignReq, #asrc = :empty, #crs = :approvedCan, #crr = :empty, "
+                "#ou = :true, #oa = :zero, #ov = :empty, "
                 "#av = :nextVer, #s = :nextStatus, #tl = :tl, #ua = :now"
             ),
             ExpressionAttributeNames=expr_names,
@@ -1978,8 +2158,18 @@ def cancel_allocation_or_pickup(
         atbl = get_allocations_table(allocations_table)
         resp = atbl.update_item(
             Key={"allocationId": allocation_id},
-            UpdateExpression="SET #s = :cancelled, #ss = :cancelled, #cr = :reason, #ou = :true, #tl = :tl, #ua = :now",
+            UpdateExpression=(
+                "REMOVE #oh, #os, #osld, #oi, #oe, #orq, #orb "
+                "SET #s = :cancelled, #ss = :cancelled, #cr = :reason, #ou = :true, #tl = :tl, #ua = :now"
+            ),
             ExpressionAttributeNames={
+                "#oh": "otpHash",
+                "#os": "otpSalt",
+                "#osld": "otpSealed",
+                "#oi": "otpIssuedAt",
+                "#oe": "otpExpiresAt",
+                "#orq": "otpRequestedAt",
+                "#orb": "otpRequestedBy",
                 "#s": "status",
                 "#ss": "scheduleStatus",
                 "#cr": "cancelReason",
@@ -2035,10 +2225,18 @@ def cancel_allocation_or_pickup(
                     "TableName": ALLOCATIONS_TABLE_NAME,
                     "Key": {"allocationId": allocation_id},
                     "UpdateExpression": (
+                        "REMOVE #oh, #os, #osld, #oi, #oe, #orq, #orb "
                         "SET #s = :cancelled, #ss = :cancelled, #cr = :reason, "
                         "#aq = :zero, #ou = :true, #tl = :tl, #ua = :now"
                     ),
                     "ExpressionAttributeNames": {
+                        "#oh": "otpHash",
+                        "#os": "otpSalt",
+                        "#osld": "otpSealed",
+                        "#oi": "otpIssuedAt",
+                        "#oe": "otpExpiresAt",
+                        "#orq": "otpRequestedAt",
+                        "#orb": "otpRequestedBy",
                         "#s": "status",
                         "#ss": "scheduleStatus",
                         "#cr": "cancelReason",
@@ -2065,32 +2263,26 @@ def cancel_allocation_or_pickup(
             rtbl = get_requirements_table(requirements_table)
             req_row = rtbl.get_item(Key={"requirementId": req_id}).get("Item")
             if req_row and req_row.get("status") != "CLOSED":
-                new_rec = max(0, int(req_row.get("receivedQuantity", 0)) - allocated_qty)
-                new_rem = int(req_row.get("remainingQuantity", 0)) + allocated_qty
-                new_req_st = "ACTIVE" if req_row.get("status") == "FULFILLED" else req_row.get("status", "ACTIVE")
+                cur_committed = int(req_row.get("committedQuantity", 0) or 0)
+                new_committed = max(0, cur_committed - allocated_qty)
                 tx_items.append(
                     {
                         "Update": {
                             "TableName": REQUIREMENTS_TABLE_NAME,
                             "Key": {"requirementId": req_id},
-                            "UpdateExpression": (
-                                "SET #rem = :newRem, #rec = :newRec, #s = :newSt, #ua = :now"
-                            ),
+                            "UpdateExpression": "SET #cm = :newCommitted, #ua = :now",
                             "ExpressionAttributeNames": {
-                                "#rem": "remainingQuantity",
-                                "#rec": "receivedQuantity",
-                                "#s": "status",
+                                "#cm": "committedQuantity",
                                 "#ua": "updatedAt",
                             },
                             "ExpressionAttributeValues": {
-                                ":newRem": new_rem,
-                                ":newRec": new_rec,
-                                ":newSt": new_req_st,
-                                ":allocatedQty": allocated_qty,
+                                ":curCommitted": cur_committed,
+                                ":newCommitted": new_committed,
                                 ":now": now,
                             },
                             "ConditionExpression": (
-                                "attribute_exists(requirementId) AND #rec >= :allocatedQty"
+                                "attribute_exists(requirementId) "
+                                "AND (attribute_not_exists(#cm) OR #cm = :curCommitted)"
                             ),
                         }
                     }
@@ -2229,91 +2421,116 @@ def mark_volunteer_arrived(
     return _sanitize_allocation(resp["Attributes"], viewer_id=volunteer_id)
 
 
-def generate_pickup_otp(
+def request_pickup_otp(
     *,
-    donor_id: str,
+    volunteer_id: str,
     allocation_id: str,
     allocations_table=None,
     users_table=None,
+    notifications_table=None,
 ) -> dict:
-    """Donor generates or regenerates a cryptographically secure 6-digit OTP (hash-only stored)."""
-    donor = _require_role(donor_id, "DONOR", users_table=users_table)
+    """Approved Volunteer requests a 6-digit pickup OTP (hash-only verification + donor-only disclosure)."""
+    vol = _require_role(volunteer_id, "VOLUNTEER", users_table=users_table)
     alloc = _get_allocation_or_404(allocation_id, allocations_table=allocations_table)
-    if alloc.get("donorId") != donor_id:
-        raise AllocationForbiddenError("You do not own this donation.")
+    if alloc.get("volunteerId") != volunteer_id:
+        raise AllocationForbiddenError("Only the currently approved volunteer can request a pickup OTP.")
     if alloc.get("status") not in OTP_ELIGIBLE_STATUSES:
         raise AllocationConflictError(
-            "Pickup OTP can only be issued after pickup is confirmed or volunteer has arrived."
+            f"Pickup OTP cannot be requested while status is {alloc.get('status')}."
         )
 
     otp = f"{secrets.randbelow(1_000_000):06d}"
     salt = secrets.token_hex(16)
     otp_hash = _hash_otp(otp, salt)
+    otp_sealed = _seal_otp_for_donor(otp, allocation_id, salt)
     now_dt = _now_dt()
     now = now_dt.isoformat()
     expires_at = (now_dt + timedelta(seconds=OTP_TTL_SECONDS)).isoformat()
 
-    donor_name = donor.get("fullName", "Donor")
+    vol_name = vol.get("fullName", "Volunteer")
     event = _timeline_event(
         step=6,
-        event_type="OTP_ISSUED",
-        title="Pickup OTP generated",
-        details="Donor issued a single-use verification code (valid for 15 minutes).",
-        actor_role="DONOR",
-        actor_id=donor_id,
-        actor_name=donor_name,
+        event_type="OTP_REQUESTED",
+        title="Pickup OTP requested",
+        details=(
+            f"Volunteer {vol_name} requested pickup verification. "
+            "Single-use OTP generated for the donor (valid for 5 minutes)."
+        ),
+        actor_role="VOLUNTEER",
+        actor_id=volunteer_id,
+        actor_name=vol_name,
         timestamp=now,
     )
     new_timeline = list(alloc.get("timeline", [])) + [event]
 
     atbl = get_allocations_table(allocations_table)
     try:
-        atbl.update_item(
+        resp = atbl.update_item(
             Key={"allocationId": allocation_id},
             UpdateExpression=(
-                "SET #oh = :oh, #os = :os, #oi = :now, #oe = :exp, "
-                "#oa = :zero, #om = :maxAtt, #ou = :false, #tl = :tl, #ua = :now"
+                "SET #oh = :oh, #os = :os, #osld = :osld, #oi = :now, #oe = :exp, "
+                "#orq = :now, #orb = :volId, #oa = :zero, #om = :maxAtt, "
+                "#ou = :false, #ov = :empty, #tl = :tl, #ua = :now"
             ),
             ExpressionAttributeNames={
                 "#oh": "otpHash",
                 "#os": "otpSalt",
+                "#osld": "otpSealed",
                 "#oi": "otpIssuedAt",
                 "#oe": "otpExpiresAt",
+                "#orq": "otpRequestedAt",
+                "#orb": "otpRequestedBy",
                 "#oa": "otpAttempts",
                 "#om": "otpMaxAttempts",
                 "#ou": "otpUsed",
-                "#d": "donorId",
+                "#ov": "otpVerifiedAt",
+                "#vid": "volunteerId",
                 "#s": "status",
                 "#tl": "timeline",
                 "#ua": "updatedAt",
             },
             ExpressionAttributeValues={
-                ":donorId": donor_id,
+                ":volId": volunteer_id,
                 ":curStatus": alloc["status"],
                 ":oh": otp_hash,
                 ":os": salt,
+                ":osld": otp_sealed,
                 ":now": now,
                 ":exp": expires_at,
                 ":zero": 0,
                 ":maxAtt": OTP_MAX_ATTEMPTS,
                 ":false": False,
+                ":empty": "",
                 ":tl": new_timeline,
             },
-            ConditionExpression="attribute_exists(allocationId) AND #d = :donorId AND #s = :curStatus",
+            ConditionExpression="attribute_exists(allocationId) AND #vid = :volId AND #s = :curStatus",
             ReturnValues="ALL_NEW",
         )
     except Exception as exc:
         if is_conditional_check_failed(exc):
-            raise AllocationConflictError("Allocation status changed concurrently.") from exc
+            raise AllocationConflictError("Assignment or status changed concurrently.") from exc
         raise
 
-    return {
-        "allocationId": allocation_id,
-        "pickupOtp": otp,
-        "issuedAt": now,
-        "expiresAt": expires_at,
-        "maxAttempts": OTP_MAX_ATTEMPTS,
-    }
+    donor = get_user_by_id(alloc.get("donorId", ""), table=users_table) or {}
+    _notify_safe(
+        recipient_id=alloc.get("donorId", ""),
+        event_type="OTP_REQUESTED",
+        title="Volunteer requested Pickup OTP",
+        message=(
+            f"{vol_name} is ready for pickup of \"{alloc.get('donationTitle', '')}\" "
+            "and requested verification. Open Pickup Verification in your Donor Dashboard to view the 6-digit OTP."
+        ),
+        donation_id=alloc["donationId"],
+        allocation_id=allocation_id,
+        notifications_table=notifications_table,
+    )
+    _dispatch_otp_external_if_configured(
+        donor=donor,
+        otp=otp,
+        allocation=alloc,
+        expires_at=expires_at,
+    )
+    return _sanitize_allocation(resp["Attributes"], viewer_id=volunteer_id)
 
 
 def verify_pickup_otp(
@@ -2342,28 +2559,49 @@ def verify_pickup_otp(
     stored_hash = alloc.get("otpHash", "")
     stored_salt = alloc.get("otpSalt", "")
     if not stored_hash or not stored_salt:
-        raise AllocationValidationError("Donor has not generated a pickup OTP yet.")
+        raise AllocationValidationError(
+            "No pickup OTP has been requested yet. Click Request Pickup OTP first."
+        )
 
     if alloc.get("otpUsed"):
-        raise AllocationConflictError("This OTP has already been used.")
+        raise AllocationConflictError("This OTP has already been used or invalidated.")
 
     attempts = int(alloc.get("otpAttempts", 0))
     max_attempts = int(alloc.get("otpMaxAttempts", OTP_MAX_ATTEMPTS))
     if attempts >= max_attempts:
         raise AllocationConflictError(
-            "Maximum OTP attempts exceeded. Ask the donor to regenerate the OTP."
+            "Maximum OTP attempts exceeded. Click Request Pickup OTP to issue a new OTP."
         )
 
     expires_at = alloc.get("otpExpiresAt", "")
     now_dt = _now_dt()
     now = now_dt.isoformat()
+    atbl = get_allocations_table(allocations_table)
     if not expires_at or now_dt > datetime.fromisoformat(expires_at):
+        try:
+            atbl.update_item(
+                Key={"allocationId": allocation_id},
+                UpdateExpression="REMOVE #osld SET #ou = :true, #ua = :now",
+                ExpressionAttributeNames={
+                    "#osld": "otpSealed",
+                    "#ou": "otpUsed",
+                    "#oh": "otpHash",
+                    "#ua": "updatedAt",
+                },
+                ExpressionAttributeValues={
+                    ":true": True,
+                    ":storedHash": stored_hash,
+                    ":now": now,
+                },
+                ConditionExpression="attribute_exists(allocationId) AND #oh = :storedHash",
+            )
+        except Exception:
+            pass
         raise AllocationValidationError(
-            "Pickup OTP has expired. Ask the donor to generate a new OTP."
+            "Pickup OTP has expired (5-minute limit). Request a new Pickup OTP."
         )
 
     candidate_hash = _hash_otp(otp_clean, stored_salt)
-    atbl = get_allocations_table(allocations_table)
 
     if not hmac.compare_digest(candidate_hash, stored_hash):
         new_attempts = attempts + 1
@@ -2374,6 +2612,7 @@ def verify_pickup_otp(
                 ExpressionAttributeNames={
                     "#oa": "otpAttempts",
                     "#ou": "otpUsed",
+                    "#oh": "otpHash",
                     "#vid": "volunteerId",
                     "#ua": "updatedAt",
                 },
@@ -2382,10 +2621,12 @@ def verify_pickup_otp(
                     ":false": False,
                     ":curAtt": attempts,
                     ":nextAtt": new_attempts,
+                    ":storedHash": stored_hash,
                     ":now": now,
                 },
                 ConditionExpression=(
-                    "attribute_exists(allocationId) AND #vid = :vid AND #ou = :false AND #oa = :curAtt"
+                    "attribute_exists(allocationId) AND #vid = :vid AND #ou = :false "
+                    "AND #oa = :curAtt AND #oh = :storedHash"
                 ),
                 ReturnValues="ALL_NEW",
             )
@@ -2396,7 +2637,7 @@ def verify_pickup_otp(
         remaining = max(0, max_attempts - new_attempts)
         if remaining == 0:
             raise AllocationValidationError(
-                "Invalid OTP. Maximum attempts reached; ask donor to regenerate."
+                "Invalid OTP. Maximum attempts reached; request a new Pickup OTP."
             )
         raise AllocationValidationError(
             f"Invalid OTP. {remaining} attempt(s) remaining."
@@ -2418,12 +2659,14 @@ def verify_pickup_otp(
     try:
         resp = atbl.update_item(
             Key={"allocationId": allocation_id},
-            UpdateExpression="SET #ou = :true, #ov = :now, #s = :verified, #tl = :tl, #ua = :now",
+            UpdateExpression="REMOVE #osld SET #ou = :true, #ov = :now, #s = :verified, #tl = :tl, #ua = :now",
             ExpressionAttributeNames={
+                "#osld": "otpSealed",
                 "#ou": "otpUsed",
                 "#ov": "otpVerifiedAt",
                 "#oa": "otpAttempts",
                 "#om": "otpMaxAttempts",
+                "#oh": "otpHash",
                 "#s": "status",
                 "#vid": "volunteerId",
                 "#tl": "timeline",
@@ -2435,12 +2678,13 @@ def verify_pickup_otp(
                 ":true": True,
                 ":curStatus": alloc["status"],
                 ":verified": "OTP_VERIFIED",
+                ":storedHash": stored_hash,
                 ":now": now,
                 ":tl": new_timeline,
             },
             ConditionExpression=(
                 "attribute_exists(allocationId) AND #vid = :vid AND #s = :curStatus "
-                "AND #ou = :false AND #oa < #om"
+                "AND #ou = :false AND #oa < #om AND #oh = :storedHash"
             ),
             ReturnValues="ALL_NEW",
         )
@@ -2454,7 +2698,7 @@ def verify_pickup_otp(
             recipient_id=rid,
             event_type="OTP_VERIFIED",
             title="Pickup OTP verified",
-            message=f"Pickup OTP verified by {vol_name} for \"{alloc.get('donationTitle', '')}\". Donor can now confirm handover.",
+            message=f"Pickup OTP verified by {vol_name} for \"{alloc.get('donationTitle', '')}\". Collection confirmation unlocked.",
             donation_id=alloc["donationId"],
             allocation_id=allocation_id,
             notifications_table=notifications_table,
@@ -2545,15 +2789,13 @@ def mark_items_collected(
     users_table=None,
     notifications_table=None,
 ) -> dict:
-    """Assigned Volunteer marks items collected strictly after OTP verification AND donor handover confirmation."""
+    """Assigned Volunteer marks items collected strictly after successful OTP verification."""
     vol = _require_role(volunteer_id, "VOLUNTEER", users_table=users_table)
     alloc = _get_allocation_or_404(allocation_id, allocations_table=allocations_table)
     if alloc.get("volunteerId") != volunteer_id:
         raise AllocationForbiddenError("Only the assigned volunteer can mark items collected.")
     if alloc.get("status") != "OTP_VERIFIED" or not alloc.get("otpUsed"):
         raise AllocationConflictError("OTP verification is required before collection.")
-    if not alloc.get("donorHandoverConfirmedAt"):
-        raise AllocationConflictError("Donor must confirm handover before marking items collected.")
 
     now = _now_iso()
     vol_name = vol.get("fullName", "Volunteer")
@@ -2569,17 +2811,18 @@ def mark_items_collected(
     )
     new_timeline = list(alloc.get("timeline", [])) + [event]
 
+    collected_qty = int(alloc.get("allocatedQty", 0) or 0)
     atbl = get_allocations_table(allocations_table)
     try:
         resp = atbl.update_item(
             Key={"allocationId": allocation_id},
-            UpdateExpression="SET #s = :collected, #ca = :now, #tl = :tl, #ua = :now",
+            UpdateExpression="SET #s = :collected, #cq = :cq, #ca = :now, #tl = :tl, #ua = :now",
             ExpressionAttributeNames={
                 "#s": "status",
+                "#cq": "collectedQty",
                 "#ca": "collectedAt",
                 "#vid": "volunteerId",
                 "#ou": "otpUsed",
-                "#dh": "donorHandoverConfirmedAt",
                 "#tl": "timeline",
                 "#ua": "updatedAt",
             },
@@ -2587,13 +2830,13 @@ def mark_items_collected(
                 ":vid": volunteer_id,
                 ":verified": "OTP_VERIFIED",
                 ":collected": "COLLECTED",
+                ":cq": collected_qty,
                 ":true": True,
                 ":now": now,
                 ":tl": new_timeline,
             },
             ConditionExpression=(
-                "attribute_exists(allocationId) AND #vid = :vid AND #s = :verified "
-                "AND #ou = :true AND attribute_exists(#dh)"
+                "attribute_exists(allocationId) AND #vid = :vid AND #s = :verified AND #ou = :true"
             ),
             ReturnValues="ALL_NEW",
         )
@@ -2757,28 +3000,53 @@ def complete_allocation_receipt(
     *,
     ngo_id: str,
     allocation_id: str,
+    confirmed_quantity=None,
     donations_table=None,
     allocations_table=None,
+    requirements_table=None,
     users_table=None,
     notifications_table=None,
+    ddb_client=None,
 ) -> dict:
-    """Associated NGO confirms receipt, marking allocation COMPLETED and completing donation if finished."""
+    """Associated NGO confirms receipt, atomically updating allocation, donation delivered count, and linked requirement fulfillment."""
     ngo = _require_role(ngo_id, "NGO", users_table=users_table)
     alloc = _get_allocation_or_404(allocation_id, allocations_table=allocations_table)
     if alloc.get("ngoId") != ngo_id:
         raise AllocationForbiddenError("Only the receiving NGO can confirm receipt.")
-    if alloc.get("status") != "DELIVERED":
+    if alloc.get("status") != "DELIVERED" or alloc.get("requirementFulfilledRecorded") is True:
         raise AllocationConflictError(
             f"Cannot complete receipt while status is {alloc.get('status')}."
         )
 
+    allocated_qty = int(alloc.get("allocatedQty", 0) or 0)
+    if confirmed_quantity is None:
+        confirmed_qty = allocated_qty
+    else:
+        if isinstance(confirmed_quantity, bool):
+            raise AllocationValidationError("confirmedQuantity must be a positive integer.")
+        try:
+            confirmed_qty = int(confirmed_quantity)
+        except (TypeError, ValueError) as exc:
+            raise AllocationValidationError("confirmedQuantity must be a positive integer.") from exc
+        if confirmed_qty <= 0 or confirmed_qty > allocated_qty:
+            raise AllocationValidationError(
+                f"confirmedQuantity must be between 1 and allocated quantity ({allocated_qty})."
+            )
+
+    shortfall_qty = max(0, allocated_qty - confirmed_qty)
+    collected_qty = int(alloc.get("collectedQty", allocated_qty) or allocated_qty)
     now = _now_iso()
     ngo_name = ngo.get("fullName") or ngo.get("organizationName") or "NGO"
+    qty_detail = (
+        f"{confirmed_qty} of {allocated_qty} {alloc.get('donationUnit', 'pieces')} (partial delivery confirmed)"
+        if shortfall_qty > 0
+        else f"{confirmed_qty} {alloc.get('donationUnit', 'pieces')}"
+    )
     event = _timeline_event(
         step=11,
         event_type="DONATION_COMPLETED",
         title="Donation completed",
-        details=f"{ngo_name} confirmed receipt of {alloc.get('allocatedQty')} {alloc.get('donationUnit', 'pieces')}.",
+        details=f"{ngo_name} confirmed receipt of {qty_detail}.",
         actor_role="NGO",
         actor_id=ngo_id,
         actor_name=ngo_name,
@@ -2787,28 +3055,6 @@ def complete_allocation_receipt(
     new_timeline = list(alloc.get("timeline", [])) + [event]
 
     atbl = get_allocations_table(allocations_table)
-    resp = atbl.update_item(
-        Key={"allocationId": allocation_id},
-        UpdateExpression="SET #s = :completed, #cma = :now, #tl = :tl, #ua = :now",
-        ExpressionAttributeNames={
-            "#s": "status",
-            "#cma": "completedAt",
-            "#ngo": "ngoId",
-            "#tl": "timeline",
-            "#ua": "updatedAt",
-        },
-        ExpressionAttributeValues={
-            ":ngoId": ngo_id,
-            ":delivered": "DELIVERED",
-            ":completed": "COMPLETED",
-            ":now": now,
-            ":tl": new_timeline,
-        },
-        ConditionExpression="attribute_exists(allocationId) AND #ngo = :ngoId AND #s = :delivered",
-        ReturnValues="ALL_NEW",
-    )
-
-    # Transition Donation to COMPLETED when quantityAvailable == 0 and no active allocations remain
     dtbl = get_donations_table(donations_table)
     donation = _get_donation_or_404(alloc["donationId"], donations_table=dtbl)
     all_for_don = atbl.query(
@@ -2818,35 +3064,175 @@ def complete_allocation_receipt(
         ExpressionAttributeValues={":did": alloc["donationId"]},
     ).get("Items", [])
     terminal_statuses = {"COMPLETED", "REJECTED", "CANCELLED"}
-    all_done = all(row.get("status") in terminal_statuses for row in all_for_don)
-    if int(donation.get("quantityAvailable", 0)) == 0 and all_done and donation.get("status") != "COMPLETED":
-        try:
-            dtbl.update_item(
-                Key={"donationId": donation["donationId"]},
-                UpdateExpression="SET #s = :completed, #ua = :now",
-                ExpressionAttributeNames={"#s": "status", "#ua": "updatedAt"},
-                ExpressionAttributeValues={
-                    ":allocated": "ALLOCATED",
+    other_all_done = all(
+        row.get("status") in terminal_statuses
+        for row in all_for_don
+        if row.get("allocationId") != allocation_id
+    )
+    cur_don_delivered = int(donation.get("quantityDelivered", 0) or 0)
+    new_don_delivered = cur_don_delivered + confirmed_qty
+    cur_don_status = str(donation.get("status", "ALLOCATED"))
+    new_don_status = (
+        "COMPLETED"
+        if (int(donation.get("quantityAvailable", 0) or 0) == 0 and other_all_done)
+        else cur_don_status
+    )
+
+    tx_items = [
+        {
+            "Update": {
+                "TableName": ALLOCATIONS_TABLE_NAME,
+                "Key": {"allocationId": allocation_id},
+                "UpdateExpression": (
+                    "SET #s = :completed, #dq = :dq, #sf = :sf, #cq = :cq, "
+                    "#rfr = :true, #cma = :now, #tl = :tl, #ua = :now"
+                ),
+                "ExpressionAttributeNames": {
+                    "#s": "status",
+                    "#dq": "deliveredQty",
+                    "#sf": "shortfallQty",
+                    "#cq": "collectedQty",
+                    "#rfr": "requirementFulfilledRecorded",
+                    "#cma": "completedAt",
+                    "#ngo": "ngoId",
+                    "#tl": "timeline",
+                    "#ua": "updatedAt",
+                },
+                "ExpressionAttributeValues": {
+                    ":ngoId": ngo_id,
+                    ":delivered": "DELIVERED",
                     ":completed": "COMPLETED",
+                    ":dq": confirmed_qty,
+                    ":sf": shortfall_qty,
+                    ":cq": collected_qty,
+                    ":true": True,
+                    ":false": False,
+                    ":now": now,
+                    ":tl": new_timeline,
+                },
+                "ConditionExpression": (
+                    "attribute_exists(allocationId) AND #ngo = :ngoId "
+                    "AND #s = :delivered AND (attribute_not_exists(#rfr) OR #rfr = :false)"
+                ),
+            }
+        },
+        {
+            "Update": {
+                "TableName": DONATIONS_TABLE_NAME,
+                "Key": {"donationId": donation["donationId"]},
+                "UpdateExpression": "SET #qd = :newDelivered, #s = :newDonStatus, #ua = :now",
+                "ExpressionAttributeNames": {
+                    "#qd": "quantityDelivered",
+                    "#s": "status",
+                    "#ua": "updatedAt",
+                },
+                "ExpressionAttributeValues": {
+                    ":curDelivered": cur_don_delivered,
+                    ":newDelivered": new_don_delivered,
+                    ":curDonStatus": cur_don_status,
+                    ":newDonStatus": new_don_status,
                     ":now": now,
                 },
-                ConditionExpression="attribute_exists(donationId) AND #s = :allocated",
-                ReturnValues="ALL_NEW",
+                "ConditionExpression": (
+                    "attribute_exists(donationId) AND #s = :curDonStatus "
+                    "AND (attribute_not_exists(#qd) OR #qd = :curDelivered)"
+                ),
+            }
+        },
+    ]
+
+    req_id = str(alloc.get("requirementId") or "").strip()
+    if req_id and (requirements_table is not None or ddb_client is None or os.environ.get("AWS_EXECUTION_ENV")):
+        rtbl = get_requirements_table(requirements_table)
+        req_row = rtbl.get_item(Key={"requirementId": req_id}).get("Item")
+        if req_row and req_row.get("ngoId") == ngo_id and req_row.get("status") != "CLOSED":
+            req_target = max(0, int(req_row.get("requiredQuantity", 0) or 0))
+            cur_fulfilled = int(req_row.get("fulfilledQuantity", req_row.get("receivedQuantity", 0)) or 0)
+            new_fulfilled = cur_fulfilled + confirmed_qty
+            new_rem = max(0, req_target - new_fulfilled)
+            new_excess = max(0, new_fulfilled - req_target)
+            cur_committed = int(req_row.get("committedQuantity", 0) or 0)
+            new_committed = max(0, cur_committed - allocated_qty)
+            new_req_status = (
+                "FULFILLED"
+                if new_rem == 0
+                else ("PAUSED" if req_row.get("status") == "PAUSED" else "ACTIVE")
             )
-        except Exception:
-            logger.exception("Non-fatal failure updating donation status to COMPLETED")
+            req_history = list(req_row.get("quantityHistory") or [])
+            req_history.append(
+                {
+                    "event": "DELIVERY_CONFIRMED",
+                    "allocationId": allocation_id,
+                    "confirmedQuantity": confirmed_qty,
+                    "fulfilledQuantity": new_fulfilled,
+                    "receivedQuantity": new_fulfilled,
+                    "remainingQuantity": new_rem,
+                    "excessQuantity": new_excess,
+                    "actorId": ngo_id,
+                    "timestamp": now,
+                }
+            )
+            tx_items.append(
+                {
+                    "Update": {
+                        "TableName": REQUIREMENTS_TABLE_NAME,
+                        "Key": {"requirementId": req_id},
+                        "UpdateExpression": (
+                            "SET #fq = :newFulfilled, #rec = :newFulfilled, #rem = :newRem, "
+                            "#eq = :newExcess, #cm = :newCommitted, #s = :newReqStatus, #qh = :qh, #ua = :now"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#n": "ngoId",
+                            "#fq": "fulfilledQuantity",
+                            "#rec": "receivedQuantity",
+                            "#rem": "remainingQuantity",
+                            "#eq": "excessQuantity",
+                            "#cm": "committedQuantity",
+                            "#s": "status",
+                            "#qh": "quantityHistory",
+                            "#ua": "updatedAt",
+                        },
+                        "ExpressionAttributeValues": {
+                            ":ngoId": ngo_id,
+                            ":closedStatus": "CLOSED",
+                            ":curFulfilled": cur_fulfilled,
+                            ":newFulfilled": new_fulfilled,
+                            ":newRem": new_rem,
+                            ":newExcess": new_excess,
+                            ":newCommitted": new_committed,
+                            ":newReqStatus": new_req_status,
+                            ":qh": req_history,
+                            ":now": now,
+                        },
+                        "ConditionExpression": (
+                            "attribute_exists(requirementId) AND #n = :ngoId "
+                            "AND #s <> :closedStatus "
+                            "AND (attribute_not_exists(#rec) OR #rec = :curFulfilled)"
+                        ),
+                    }
+                }
+            )
+
+    try:
+        _transact_write(tx_items, ddb_client=ddb_client)
+    except Exception as exc:
+        if _is_tx_conflict(exc):
+            raise AllocationConflictError("Allocation or linked fulfillment state changed concurrently.") from exc
+        raise
+
+    updated_alloc = _get_allocation_or_404(allocation_id, allocations_table=atbl)
 
     for rid in (alloc.get("donorId"), alloc.get("volunteerId")):
         _notify_safe(
             recipient_id=rid,
             event_type="DONATION_COMPLETED",
             title="Donation delivery completed",
-            message=f"{ngo_name} confirmed receipt of \"{alloc.get('donationTitle', '')}\". Thank you for delivering warmth!",
+            message=f"{ngo_name} confirmed receipt of {qty_detail} for \"{alloc.get('donationTitle', '')}\". Thank you for delivering warmth!",
             donation_id=alloc["donationId"],
             allocation_id=allocation_id,
             notifications_table=notifications_table,
         )
-    return _sanitize_allocation(resp["Attributes"], viewer_id=ngo_id)
+    return _sanitize_allocation(updated_alloc, viewer_id=ngo_id)
 
 
 def list_role_allocations(
@@ -3020,6 +3406,10 @@ def get_donation_tracking(
     events.sort(key=lambda e: e.get("timestamp", ""))
 
     don_out = dict(donation)
+    don_out["quantity"] = int(don_out.get("quantity", 0) or 0)
+    don_out["quantityAvailable"] = int(don_out.get("quantityAvailable", 0) or 0)
+    don_out["quantityAllocated"] = int(don_out.get("quantityAllocated", 0) or 0)
+    don_out["quantityDelivered"] = int(don_out.get("quantityDelivered", 0) or 0)
     if not is_donor and not any(
         (a.get("ngoId") == caller_id and a.get("status") not in {"REQUESTED", "REJECTED", "CANCELLED"})
         or (a.get("volunteerId") == caller_id and a.get("status") in ACTIVE_ASSIGNED_STATUSES)

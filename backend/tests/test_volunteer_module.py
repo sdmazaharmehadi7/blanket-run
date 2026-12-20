@@ -227,9 +227,9 @@ def test_claim_rejection_cancellation_reopening_excess_mid_route_and_no_duplicat
     assert _call_alloc("ngo-1", "POST", f"/allocations/{aid}/schedule", world, path_params={"allocationId": aid}, body={"pickupDate": "2026-12-27", "pickupTimeWindow": "10 AM - 12 PM"})["statusCode"] == 200
     assert _call_alloc("donor-1", "POST", f"/allocations/{aid}/schedule/confirm", world, path_params={"allocationId": aid})["statusCode"] == 200
     assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/arrive", world, path_params={"allocationId": aid})["statusCode"] == 200
-    otp = json.loads(_call_alloc("donor-1", "POST", f"/allocations/{aid}/otp", world, path_params={"allocationId": aid})["body"])["pickupOtp"]
+    assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/otp/request", world, path_params={"allocationId": aid})["statusCode"] == 200
+    otp = json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"][0]["otpState"]["donorOtp"]
     assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": otp})["statusCode"] == 200
-    assert _call_alloc("donor-1", "POST", f"/allocations/{aid}/confirm-handover", world, path_params={"allocationId": aid})["statusCode"] == 200
     assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/collect", world, path_params={"allocationId": aid})["statusCode"] == 200
 
     # Duplicate collection blocked (409) & moving to IN_TRANSIT succeeds
@@ -252,7 +252,8 @@ def test_claim_rejection_cancellation_reopening_excess_mid_route_and_no_duplicat
     assert upd["statusCode"] == 200
     req_after = json.loads(upd["body"])["requirement"]
     assert req_after["requiredQuantity"] == 12
-    assert req_after["remainingQuantity"] == 0
+    assert req_after["fulfilledQuantity"] == 0
+    assert req_after["remainingQuantity"] == 12
     assert req_after["excessQuantity"] == 8
 
     # Physical allocation preserved at 20 IN_TRANSIT; excess 8 flagged PENDING_INTERVENTION (not returned to unassigned pool!)
@@ -274,10 +275,16 @@ def test_claim_rejection_cancellation_reopening_excess_mid_route_and_no_duplicat
     assert res_ex["statusCode"] == 200
     assert json.loads(res_ex["body"])["allocation"]["excessDecisionStatus"] == "RESOLVED"
 
-    # Deliver once succeeds; duplicate delivery fails with 409; NGO completes receipt
+    # Deliver once succeeds; duplicate delivery fails with 409; NGO completes receipt -> NOW fulfillment becomes 20 & FULFILLED
     assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/deliver", world, path_params={"allocationId": aid})["statusCode"] == 200
     assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/deliver", world, path_params={"allocationId": aid})["statusCode"] == 409
     assert _call_alloc("ngo-1", "POST", f"/allocations/{aid}/complete", world, path_params={"allocationId": aid})["statusCode"] == 200
+    assert req_tbl.items[rid]["receivedQuantity"] == 20
+    assert req_tbl.items[rid]["fulfilledQuantity"] == 20
+    assert req_tbl.items[rid]["remainingQuantity"] == 0
+    assert req_tbl.items[rid]["status"] == "FULFILLED"
+    assert don_tbl.items[did20]["quantityDelivered"] == 20
+    assert don_tbl.items[did20]["status"] == "COMPLETED"
 
     # Update volunteer availability cleanly
     assert update_profile.lambda_handler(

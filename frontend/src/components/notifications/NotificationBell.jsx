@@ -1,62 +1,39 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, CheckCheck, Loader2, X } from 'lucide-react'
 import {
   fetchNotifications,
   markAllNotificationsRead,
   markNotificationRead,
 } from '../../api/notificationsApi'
+import { invalidateNotificationsCache } from '../../query/cacheInvalidation'
+import { CACHE_POLICIES, queryKeys } from '../../query/queryClient'
+import { useAuthCacheScope } from '../../query/useQueryScope'
 
 export function NotificationBell() {
   const [open, setOpen] = useState(false)
-  const [items, setItems] = useState([])
-  const [unreadCount, setUnreadCount] = useState(0)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const qc = useQueryClient()
+  const { userId, role, enabled } = useAuthCacheScope()
 
-  const load = async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const data = await fetchNotifications({ limit: 20 })
-      setItems(data.notifications || [])
-      setUnreadCount(Number(data.unreadCount || 0))
-    } catch (err) {
-      setError(err?.message || 'Unable to load notifications.')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { data, isPending, isError, error } = useQuery({
+    queryKey: queryKeys.notifications(userId, role, 30),
+    queryFn: () => fetchNotifications({ limit: 30 }),
+    enabled,
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
 
-  useEffect(() => {
-    let active = true
-    fetchNotifications({ limit: 20 })
-      .then((data) => {
-        if (!active) return
-        setItems(data.notifications || [])
-        setUnreadCount(Number(data.unreadCount || 0))
-        setError('')
-      })
-      .catch(() => {
-        // Ignore initial badge fetch errors silently until bell is opened
-      })
-    return () => {
-      active = false
-    }
-  }, [])
+  const items = data?.notifications || []
+  const unreadCount = Number(data?.unreadCount || 0)
+  const loading = isPending && !data
 
   const handleToggle = () => {
-    const next = !open
-    setOpen(next)
-    if (next) load()
+    setOpen((prev) => !prev)
   }
 
   const handleMarkOne = async (id) => {
     try {
       await markNotificationRead(id)
-      setItems((prev) =>
-        prev.map((n) => (n.notificationId === id ? { ...n, isRead: true } : n)),
-      )
-      setUnreadCount((c) => Math.max(0, c - 1))
+      await invalidateNotificationsCache(qc, userId, role)
     } catch {
       // Ignore transient error; user can retry
     }
@@ -65,8 +42,7 @@ export function NotificationBell() {
   const handleMarkAll = async () => {
     try {
       await markAllNotificationsRead()
-      setItems((prev) => prev.map((n) => ({ ...n, isRead: true })))
-      setUnreadCount(0)
+      await invalidateNotificationsCache(qc, userId, role)
     } catch {
       // Ignore transient error
     }
@@ -122,8 +98,10 @@ export function NotificationBell() {
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1d4ed8]" />
               Loading updates...
             </div>
-          ) : error ? (
-            <p className="py-2 text-xs text-rose-700">{error}</p>
+          ) : isError && !data ? (
+            <p className="py-2 text-xs text-rose-700">
+              {error?.message || 'Unable to load notifications.'}
+            </p>
           ) : items.length === 0 ? (
             <p className="py-4 text-center text-xs text-[var(--wh-ink-secondary)]">
               No notifications yet. Lifecycle updates will appear here.

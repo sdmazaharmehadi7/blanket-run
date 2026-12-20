@@ -905,6 +905,12 @@ Resources:
             ApiId: !Ref BlanketRunHttpApi
             Path: /volunteer/history
             Method: GET
+        RequestOtpRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /allocations/{allocationId}/otp/request
+            Method: POST
 
   NgoRequirementsFunction:
     Type: AWS::Serverless::Function

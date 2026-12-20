@@ -9,11 +9,13 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   ShieldAlert,
   X,
 } from 'lucide-react'
 import { useAuth } from '../../auth/useAuth'
 import { getNavItemsForProfile } from '../../config/navigation'
+import { useDashboardRefresh } from '../../query/useQueryScope'
 import { getDashboardPathForProfile } from '../../utils/roles'
 import { BrandMark } from '../branding/MissionShowcase'
 import { NotificationBell } from '../notifications/NotificationBell'
@@ -152,6 +154,12 @@ function SidebarNavContent({
 
 export function DashboardShell({ title, subtitle, children }) {
   const { profile, logout, isLoggingOut } = useAuth()
+  const {
+    isManualRefreshing,
+    lastRefreshedAt,
+    refreshError,
+    triggerManualRefresh,
+  } = useDashboardRefresh()
   const [logoutError, setLogoutError] = useState('')
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -260,6 +268,30 @@ export function DashboardShell({ title, subtitle, children }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {profile?.status === 'ACTIVE' && (
+              <button
+                type="button"
+                disabled={isManualRefreshing}
+                onClick={triggerManualRefresh}
+                aria-label="Refresh dashboard data"
+                title={
+                  lastRefreshedAt
+                    ? `Last refreshed at ${lastRefreshedAt.toLocaleTimeString()}`
+                    : 'Fetch latest dashboard data'
+                }
+                className="font-winter-mono inline-flex items-center gap-1.5 rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#1d4ed8] ${isManualRefreshing ? 'animate-spin' : ''}`}
+                />
+                <span>{isManualRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+                {lastRefreshedAt && !isManualRefreshing && (
+                  <span className="hidden text-[10px] font-normal text-[var(--wh-ink-muted)] xl:inline">
+                    · {lastRefreshedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                )}
+              </button>
+            )}
             {profile?.status === 'ACTIVE' && <NotificationBell />}
             <SnowControls />
           </div>
@@ -273,6 +305,26 @@ export function DashboardShell({ title, subtitle, children }) {
             >
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{logoutError}</span>
+            </div>
+          )}
+
+          {refreshError && (
+            <div
+              role="alert"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900"
+            >
+              <span className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>{refreshError}</span>
+              </span>
+              <button
+                type="button"
+                disabled={isManualRefreshing}
+                onClick={triggerManualRefresh}
+                className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100 disabled:opacity-60"
+              >
+                Retry refresh
+              </button>
             </div>
           )}
 

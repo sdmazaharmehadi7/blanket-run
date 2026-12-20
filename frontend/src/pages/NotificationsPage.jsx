@@ -1,60 +1,43 @@
-import { useEffect, useState } from 'react'
-import { AlertCircle, Bell, CheckCheck, Loader2 } from 'lucide-react'
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertCircle, Bell, CheckCheck } from 'lucide-react'
 import {
   fetchNotifications,
   markAllNotificationsRead,
   markNotificationRead,
 } from '../api/notificationsApi'
 import { DashboardShell } from '../components/dashboard/DashboardShell'
+import { LoadingState } from '../components/ui/UiPrimitives'
+import { invalidateNotificationsCache } from '../query/cacheInvalidation'
+import { CACHE_POLICIES, queryKeys } from '../query/queryClient'
+import { useAuthCacheScope } from '../query/useQueryScope'
 
 export function NotificationsPage() {
-  const [notifications, setNotifications] = useState([])
-  const [unreadCount, setUnreadCount] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const qc = useQueryClient()
+  const { userId, role, enabled } = useAuthCacheScope()
+  const [actionError, setActionError] = useState('')
   const [busyId, setBusyId] = useState('')
 
-  const reload = async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const data = await fetchNotifications({ limit: 40 })
-      setNotifications(data.notifications || [])
-      setUnreadCount(Number(data.unreadCount || 0))
-    } catch (err) {
-      setError(err?.message || 'Unable to load notifications.')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { data, isPending, error: queryError } = useQuery({
+    queryKey: queryKeys.notifications(userId, role, 30),
+    queryFn: () => fetchNotifications({ limit: 30 }),
+    enabled,
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
 
-  useEffect(() => {
-    let active = true
-    fetchNotifications({ limit: 40 })
-      .then((data) => {
-        if (!active) return
-        setNotifications(data.notifications || [])
-        setUnreadCount(Number(data.unreadCount || 0))
-      })
-      .catch((err) => {
-        if (!active) return
-        setError(err?.message || 'Unable to load notifications.')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [])
+  const notifications = data?.notifications || []
+  const unreadCount = Number(data?.unreadCount || 0)
+  const loading = isPending && !data
+  const error = actionError || (queryError ? queryError.message || 'Unable to load notifications.' : '')
 
   const handleMarkRead = async (notificationId) => {
     setBusyId(notificationId)
+    setActionError('')
     try {
       await markNotificationRead(notificationId)
-      await reload()
+      await invalidateNotificationsCache(qc, userId, role)
     } catch (err) {
-      setError(err?.message || 'Failed to update notification.')
+      setActionError(err?.message || 'Failed to update notification.')
     } finally {
       setBusyId('')
     }
@@ -62,11 +45,12 @@ export function NotificationsPage() {
 
   const handleMarkAll = async () => {
     setBusyId('all')
+    setActionError('')
     try {
       await markAllNotificationsRead()
-      await reload()
+      await invalidateNotificationsCache(qc, userId, role)
     } catch (err) {
-      setError(err?.message || 'Failed to mark notifications read.')
+      setActionError(err?.message || 'Failed to mark notifications read.')
     } finally {
       setBusyId('')
     }
@@ -109,16 +93,18 @@ export function NotificationsPage() {
         )}
 
         {loading ? (
-          <div className="flex items-center gap-2 py-6 text-xs text-[var(--wh-ink-secondary)]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-            Loading notifications...
-          </div>
+          <LoadingState message="Loading notifications..." />
         ) : notifications.length === 0 ? (
           <p className="rounded-xl border border-dashed border-[var(--wh-border-ice)] bg-white/70 p-6 text-center text-xs text-[var(--wh-ink-secondary)]">
             No notifications yet.
           </p>
         ) : (
-          <div className="space-y-2.5">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Notifications list"
+            className="wh-scrollable-list wh-thin-scrollbar space-y-2.5"
+          >
             {notifications.map((n) => (
               <div
                 key={n.notificationId}

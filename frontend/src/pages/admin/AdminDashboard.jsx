@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AlertCircle,
   Building2,
   CheckCircle2,
   Clock,
@@ -9,6 +9,8 @@ import {
   MapPin,
   Phone,
   RefreshCw,
+  Search,
+  ShieldCheck,
   User,
   XCircle,
 } from 'lucide-react'
@@ -18,6 +20,20 @@ import {
   rejectNgoApplication,
 } from '../../api/adminApi'
 import { DashboardShell } from '../../components/dashboard/DashboardShell'
+import {
+  DataField,
+  EmptyState,
+  ErrorState,
+  FeedbackBanner,
+  InformationCard,
+  LoadingState,
+  MetricStatCard,
+  SectionHeader,
+  StatusBadge,
+} from '../../components/ui/UiPrimitives'
+import { invalidateAfterAdminNgoDecision } from '../../query/cacheInvalidation'
+import { CACHE_POLICIES, queryKeys } from '../../query/queryClient'
+import { useAuthCacheScope } from '../../query/useQueryScope'
 
 const STATUS_FILTERS = [
   { id: '', label: 'All NGOs' },
@@ -27,47 +43,27 @@ const STATUS_FILTERS = [
 ]
 
 export function AdminDashboard() {
-  const [ngos, setNgos] = useState([])
+  const qc = useQueryClient()
+  const { userId, enabled } = useAuthCacheScope()
   const [filter, setFilter] = useState('PENDING_VERIFICATION')
-  const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
   const [actionBanner, setActionBanner] = useState(null)
   const [busyId, setBusyId] = useState('')
   const [rejectingId, setRejectingId] = useState('')
   const [rejectReason, setRejectReason] = useState('')
 
-  const loadNgos = useCallback(async (statusFilter) => {
-    setIsLoading(true)
-    setError('')
-    try {
-      const data = await fetchNgoApplications(statusFilter)
-      setNgos(data.ngos || [])
-    } catch (err) {
-      setError(err?.message || 'Failed to load NGO applications.')
-    } finally {
-      setIsLoading(false)
-    }
-  }, [])
+  const ngosQuery = useQuery({
+    queryKey: queryKeys.adminNgos(userId, filter),
+    queryFn: () => fetchNgoApplications(filter),
+    enabled,
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
 
-  useEffect(() => {
-    let active = true
-    fetchNgoApplications(filter)
-      .then((data) => {
-        if (!active) return
-        setNgos(data.ngos || [])
-        setError('')
-      })
-      .catch((err) => {
-        if (!active) return
-        setError(err?.message || 'Failed to load NGO applications.')
-      })
-      .finally(() => {
-        if (active) setIsLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [filter])
+  const ngos = ngosQuery.data?.ngos || []
+  const isLoading = ngosQuery.isPending && !ngosQuery.data
+  const error = !ngosQuery.data && ngosQuery.error ? ngosQuery.error.message || 'Failed to load NGO applications.' : ''
+
+  const loadNgos = () => ngosQuery.refetch()
 
   const handleApprove = async (ngo) => {
     setBusyId(ngo.userId)
@@ -78,7 +74,7 @@ export function AdminDashboard() {
         type: 'success',
         text: `Approved ${ngo.fullName || ngo.email}. Status is now ACTIVE.`,
       })
-      await loadNgos(filter)
+      await invalidateAfterAdminNgoDecision(qc, userId)
     } catch (err) {
       setActionBanner({
         type: 'error',
@@ -107,7 +103,7 @@ export function AdminDashboard() {
       })
       setRejectingId('')
       setRejectReason('')
-      await loadNgos(filter)
+      await invalidateAfterAdminNgoDecision(qc, userId)
     } catch (err) {
       setActionBanner({
         type: 'error',
@@ -118,101 +114,146 @@ export function AdminDashboard() {
     }
   }
 
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+  const visibleNgos = normalizedQuery
+    ? ngos.filter((ngo) =>
+        [ngo.fullName, ngo.orgRegId, ngo.contactPerson, ngo.email, ngo.city, ngo.address]
+          .filter(Boolean)
+          .some((field) => String(field).toLowerCase().includes(normalizedQuery)),
+      )
+    : ngos
+
+  const pendingCount = ngos.filter((n) => n.status === 'PENDING_VERIFICATION').length
+  const activeCount = ngos.filter((n) => n.status === 'ACTIVE').length
+  const rejectedCount = ngos.filter((n) => n.status === 'REJECTED').length
+
   return (
     <DashboardShell
       title="NGO Verification Console"
-      subtitle="Review, approve, or reject NGO / Shelter applications. Changes take effect immediately in DynamoDB."
+      subtitle="Review, approve, or reject NGO / Shelter applications. Verification actions update DynamoDB permissions immediately."
     >
-      {/* Filter & Refresh Controls */}
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {STATUS_FILTERS.map((item) => (
-            <button
-              key={item.id || 'all'}
-              type="button"
-              onClick={() => setFilter(item.id)}
-              className={`font-winter-mono rounded-full px-3.5 py-1.5 text-[11px] font-semibold tracking-wider uppercase transition-all ${
-                filter === item.id
-                  ? 'wh-btn-primary'
-                  : 'wh-glass-card text-[var(--wh-ink-primary)] hover:bg-white/80'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => loadNgos(filter)}
-          disabled={isLoading}
-          className="font-winter-mono inline-flex items-center gap-1.5 rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-3.5 py-1.5 text-[11px] font-semibold text-[var(--wh-ink-primary)] uppercase hover:bg-white disabled:opacity-60"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+      {/* Summary KPI Strip */}
+      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <MetricStatCard
+          label="Matching View"
+          value={ngos.length}
+          helper={filter ? `Filter: ${filter}` : 'All NGO records'}
+          icon={Building2}
+          loading={isLoading}
+        />
+        <MetricStatCard
+          label="Pending Review"
+          value={pendingCount}
+          helper="Awaiting admin approval"
+          icon={Clock}
+          valueClassName="text-amber-700"
+          loading={isLoading}
+        />
+        <MetricStatCard
+          label="Active Shelters"
+          value={activeCount}
+          helper="Verified NGO portals"
+          icon={ShieldCheck}
+          valueClassName="text-emerald-700"
+          loading={isLoading}
+        />
+        <MetricStatCard
+          label="Rejected"
+          value={rejectedCount}
+          helper="Blocked from NGO portal"
+          icon={XCircle}
+          valueClassName="text-rose-700"
+          loading={isLoading}
+        />
       </div>
 
+      {/* Filter Tabs, Search & Refresh Controls */}
+      <InformationCard className="mb-6 space-y-4">
+        <SectionHeader
+          icon={ShieldCheck}
+          title="Verification Filters & Oversight"
+          subtitle="Filter applications by verification state or search by shelter name, city, contact person, or registration ID."
+          action={
+            <button
+              type="button"
+              onClick={() => loadNgos(filter)}
+              disabled={isLoading}
+              className="font-winter-mono inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white px-3.5 py-2 text-[11px] font-semibold text-[var(--wh-ink-primary)] uppercase hover:bg-blue-50 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          }
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2">
+            {STATUS_FILTERS.map((item) => (
+              <button
+                key={item.id || 'all'}
+                type="button"
+                onClick={() => setFilter(item.id)}
+                className={`font-winter-mono rounded-full px-3.5 py-1.5 text-[11px] font-semibold tracking-wider uppercase transition-all ${
+                  filter === item.id
+                    ? 'wh-btn-primary'
+                    : 'wh-glass-card text-[var(--wh-ink-primary)] hover:bg-white/90'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              aria-label="Search NGO applications"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search name, city, reg ID, email..."
+              className="h-9 w-full rounded-xl border border-[var(--wh-border-ice)] bg-white pr-3 pl-8 text-xs text-[var(--wh-ink-primary)]"
+            />
+          </div>
+        </div>
+      </InformationCard>
+
       {actionBanner && (
-        <div
-          role="status"
-          className={`mb-4 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium ${
-            actionBanner.type === 'error'
-              ? 'border-rose-200 bg-rose-50 text-rose-800'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-          }`}
-        >
-          {actionBanner.type === 'error' ? (
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          ) : (
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-          )}
-          <span>{actionBanner.text}</span>
+        <div className="mb-4">
+          <FeedbackBanner feedback={actionBanner} />
         </div>
       )}
 
       {error && (
-        <div
-          role="alert"
-          className="mb-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
-        >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
+        <div className="mb-4">
+          <ErrorState message={error} onRetry={() => loadNgos(filter)} />
         </div>
       )}
 
       {isLoading ? (
-        <div
-          data-snow
-          className="wh-glass-card flex items-center gap-3 rounded-2xl p-6 text-sm text-[var(--wh-ink-secondary)]"
-        >
-          <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-          <span>Loading NGO applications...</span>
-        </div>
-      ) : ngos.length === 0 ? (
-        <div
-          data-snow
-          className="wh-glass-card rounded-2xl p-6 text-sm text-[var(--wh-ink-secondary)]"
-        >
-          No NGO applications match this filter.
-        </div>
+        <LoadingState message="Loading NGO applications..." />
+      ) : visibleNgos.length === 0 ? (
+        <EmptyState
+          icon={Building2}
+          title="No NGO applications match"
+          description="Try selecting All NGOs above or clearing your search filter."
+        />
       ) : (
-        <div className="space-y-4">
-          {ngos.map((ngo) => {
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="NGO verification applications list"
+          className="wh-scrollable-list wh-thin-scrollbar space-y-4"
+        >
+          {visibleNgos.map((ngo) => {
             const isBusy = busyId === ngo.userId
             const isRejecting = rejectingId === ngo.userId
-            const statusBadgeClass =
-              ngo.status === 'ACTIVE'
-                ? 'bg-emerald-100 text-emerald-800'
-                : ngo.status === 'REJECTED'
-                  ? 'bg-rose-100 text-rose-800'
-                  : 'bg-amber-100 text-amber-900'
 
             return (
               <div
                 key={ngo.userId}
                 data-snow
-                className="wh-glass-strong rounded-2xl p-5"
+                className="wh-glass-strong rounded-2xl p-5 sm:p-6 space-y-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1">
@@ -221,11 +262,7 @@ export function AdminDashboard() {
                       <h2 className="font-winter-display text-lg font-extrabold text-[var(--wh-ink-primary)]">
                         {ngo.fullName || 'Unnamed Organization'}
                       </h2>
-                      <span
-                        className={`font-winter-mono rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold uppercase ${statusBadgeClass}`}
-                      >
-                        {ngo.status}
-                      </span>
+                      <StatusBadge status={ngo.status} />
                     </div>
                     {ngo.orgRegId && (
                       <p className="font-winter-mono text-xs text-[var(--wh-ink-muted)]">
@@ -268,59 +305,56 @@ export function AdminDashboard() {
                   </div>
                 </div>
 
-                <dl className="mt-4 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="flex items-center gap-2 rounded-xl border border-[var(--wh-border-ice)] bg-white/70 px-3 py-2">
-                    <User className="h-3.5 w-3.5 shrink-0 text-[#1d4ed8]" />
-                    <span className="truncate">
-                      {ngo.contactPerson || 'No contact person'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 rounded-xl border border-[var(--wh-border-ice)] bg-white/70 px-3 py-2">
-                    <Mail className="h-3.5 w-3.5 shrink-0 text-[#1d4ed8]" />
-                    <span className="truncate">{ngo.email}</span>
-                  </div>
-                  <div className="flex items-center gap-2 rounded-xl border border-[var(--wh-border-ice)] bg-white/70 px-3 py-2">
-                    <Phone className="h-3.5 w-3.5 shrink-0 text-[#1d4ed8]" />
-                    <span className="truncate">{ngo.phone || 'No phone'}</span>
-                  </div>
-                  <div className="flex items-center gap-2 rounded-xl border border-[var(--wh-border-ice)] bg-white/70 px-3 py-2">
-                    <MapPin className="h-3.5 w-3.5 shrink-0 text-[#1d4ed8]" />
-                    <span className="truncate">
-                      {[ngo.address, ngo.city].filter(Boolean).join(', ') ||
-                        'No address'}
-                    </span>
-                  </div>
+                <dl className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                  <DataField
+                    icon={User}
+                    label="Contact Person"
+                    value={ngo.contactPerson || 'Not provided'}
+                  />
+                  <DataField icon={Mail} label="Email" value={ngo.email} />
+                  <DataField
+                    icon={Phone}
+                    label="Phone"
+                    value={ngo.phone || 'Not provided'}
+                  />
+                  <DataField
+                    icon={MapPin}
+                    label="Address"
+                    value={[ngo.address, ngo.city].filter(Boolean).join(', ') || 'Not provided'}
+                  />
                 </dl>
 
                 {ngo.rejectionReason && (
-                  <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50/80 px-3.5 py-2 text-xs text-rose-800">
+                  <p className="rounded-xl border border-rose-200 bg-rose-50/85 px-3.5 py-2 text-xs text-rose-800">
                     <strong>Rejection reason:</strong> {ngo.rejectionReason}
                   </p>
                 )}
 
                 {Array.isArray(ngo.verificationHistory) &&
                   ngo.verificationHistory.length > 0 && (
-                    <div className="mt-3 space-y-1 border-t border-[var(--wh-border-ice)] pt-3">
+                    <div className="space-y-1.5 border-t border-[var(--wh-border-ice)]/70 pt-3">
                       <p className="font-winter-mono flex items-center gap-1.5 text-[10px] font-semibold text-[var(--wh-ink-muted)] uppercase">
                         <Clock className="h-3 w-3" />
-                        Verification History
+                        Verification History ({ngo.verificationHistory.length})
                       </p>
-                      {ngo.verificationHistory.map((entry, idx) => (
-                        <p
-                          key={`${entry.reviewedAt}-${idx}`}
-                          className="text-[11px] text-[var(--wh-ink-secondary)]"
-                        >
-                          <span className="font-semibold">{entry.action}</span>{' '}
-                          ({entry.status}) on{' '}
-                          {new Date(entry.reviewedAt).toLocaleString()}
-                          {entry.reason ? ` — ${entry.reason}` : ''}
-                        </p>
-                      ))}
+                      <div className="space-y-1">
+                        {ngo.verificationHistory.map((entry, idx) => (
+                          <p
+                            key={`${entry.reviewedAt}-${idx}`}
+                            className="text-[11px] text-[var(--wh-ink-secondary)]"
+                          >
+                            <span className="font-semibold">{entry.action}</span>{' '}
+                            ({entry.status}) on{' '}
+                            {new Date(entry.reviewedAt).toLocaleString()}
+                            {entry.reason ? ` — ${entry.reason}` : ''}
+                          </p>
+                        ))}
+                      </div>
                     </div>
                   )}
 
                 {isRejecting && (
-                  <div className="mt-4 space-y-2.5 rounded-xl border border-rose-200 bg-rose-50/70 p-3.5">
+                  <div className="space-y-2.5 rounded-xl border border-rose-200 bg-rose-50/75 p-4">
                     <label
                       htmlFor={`reject-reason-${ngo.userId}`}
                       className="font-winter-mono block text-[11px] font-semibold text-rose-900 uppercase"
@@ -333,14 +367,14 @@ export function AdminDashboard() {
                       value={rejectReason}
                       onChange={(e) => setRejectReason(e.target.value)}
                       placeholder="e.g., Registration document could not be verified"
-                      className="w-full rounded-xl border border-rose-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-rose-500 focus:outline-none"
+                      className="h-9 w-full rounded-xl border border-rose-300 bg-white px-3 text-xs text-slate-900 focus:border-rose-500 focus:outline-none"
                     />
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleRejectSubmit(ngo)}
-                        className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
+                        className="rounded-xl bg-rose-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
                       >
                         Confirm Reject
                       </button>
@@ -350,7 +384,7 @@ export function AdminDashboard() {
                           setRejectingId('')
                           setRejectReason('')
                         }}
-                        className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50"
+                        className="rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50"
                       >
                         Cancel
                       </button>

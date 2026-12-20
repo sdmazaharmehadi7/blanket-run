@@ -5,21 +5,21 @@ import {
   CheckCircle2,
   Clock,
   KeyRound,
-  Loader2,
   MapPin,
   Navigation,
+  Package,
   PackageCheck,
   Truck,
   XCircle,
 } from 'lucide-react'
-
-function statusBadge(status) {
-  if (status === 'COMPLETED') return 'bg-emerald-100 text-emerald-800'
-  if (status === 'CANCELLED') return 'bg-rose-100 text-rose-800'
-  if (status === 'DELAYED') return 'bg-amber-100 text-amber-800'
-  if (status === 'IN_TRANSIT' || status === 'COLLECTED') return 'bg-indigo-100 text-indigo-800'
-  return 'bg-blue-100 text-blue-800'
-}
+import {
+  DataField,
+  EmptyState,
+  InformationCard,
+  LoadingState,
+  SectionHeader,
+  StatusBadge,
+} from '../ui/UiPrimitives'
 
 export function VolunteerAssignmentsPanel({
   tasks = [],
@@ -27,6 +27,7 @@ export function VolunteerAssignmentsPanel({
   busyId = '',
   onMarkArriving,
   onMarkArrived,
+  onRequestOtp,
   onVerifyOtp,
   onMarkCollected,
   onMarkInTransit,
@@ -42,32 +43,33 @@ export function VolunteerAssignmentsPanel({
   const [cancelReason, setCancelReason] = useState('')
 
   return (
-    <section data-snow className="wh-glass-strong rounded-2xl p-5 sm:p-6 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)]">
-            My Assignments
-          </h2>
-          <p className="text-xs text-[var(--wh-ink-secondary)]">
-            Execute pickup, single-use OTP verification, collection, transit updates, and NGO drop-off confirmation.
-          </p>
-        </div>
-        <span className="font-winter-mono rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-[#1d4ed8]">
-          {tasks.length} Assigned
-        </span>
-      </div>
+    <InformationCard className="space-y-5">
+      <SectionHeader
+        icon={Truck}
+        title="My Assignments"
+        subtitle="Execute pickup arrival, single-use OTP verification, physical collection, transit updates, and NGO drop-off confirmation."
+        badge={
+          <span className="font-winter-mono rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-[#1d4ed8]">
+            {tasks.length} Assigned
+          </span>
+        }
+      />
 
       {loading ? (
-        <div className="flex items-center gap-2 py-6 text-xs text-[var(--wh-ink-secondary)]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-          Loading your assigned tasks...
-        </div>
+        <LoadingState message="Loading your assigned tasks..." />
       ) : tasks.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-[var(--wh-border-ice)] bg-white/60 p-6 text-center text-xs text-[var(--wh-ink-secondary)]">
-          No delivery tasks assigned to you yet. Browse Available Pickups to claim a delivery.
-        </p>
+        <EmptyState
+          icon={Truck}
+          title="No delivery tasks assigned yet"
+          description="Browse Available Pickup Tasks to submit a claim request for open shelter deliveries."
+        />
       ) : (
-        <div className="space-y-4">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Assigned volunteer tasks list"
+          className="wh-scrollable-list wh-thin-scrollbar space-y-4"
+        >
           {tasks.map((task) => {
             const isBusy = busyId === task.allocationId
             const canArriving = ['PICKUP_SCHEDULED', 'SCHEDULE_CONFIRMED', 'DELAYED'].includes(
@@ -79,11 +81,21 @@ export function VolunteerAssignmentsPanel({
               'DELAYED',
               'ARRIVING',
             ].includes(task.status)
-            const canVerifyOtp = ['SCHEDULE_CONFIRMED', 'ARRIVING', 'VOLUNTEER_ARRIVED'].includes(
-              task.status,
-            )
-            const canCollect =
-              task.status === 'OTP_VERIFIED' && Boolean(task.donorHandoverConfirmedAt)
+            const canRequestOtp = [
+              'VOLUNTEER_ASSIGNED',
+              'PICKUP_SCHEDULED',
+              'SCHEDULE_CONFIRMED',
+              'ARRIVING',
+              'VOLUNTEER_ARRIVED',
+              'DELAYED',
+            ].includes(task.status)
+            const otpActive =
+              Boolean(task.otpState?.issued) &&
+              !task.otpState?.used &&
+              !task.otpState?.expired &&
+              Number(task.otpState?.attempts || 0) < Number(task.otpState?.maxAttempts || 5)
+            const canVerifyOtp = canRequestOtp && otpActive
+            const canCollect = task.status === 'OTP_VERIFIED'
             const canInTransit = task.status === 'COLLECTED'
             const canDeliver = task.status === 'COLLECTED' || task.status === 'IN_TRANSIT'
             const canDelay = [
@@ -105,28 +117,17 @@ export function VolunteerAssignmentsPanel({
             return (
               <div
                 key={task.allocationId}
-                className="rounded-2xl border border-[var(--wh-border-ice)] bg-white/90 p-4 space-y-3"
+                className="rounded-2xl border border-[var(--wh-border-ice)] bg-white/95 p-4 sm:p-5 space-y-3.5 shadow-[0_2px_10px_rgba(15,26,58,0.03)]"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
+                  <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <Truck className="h-4 w-4 text-[#1d4ed8]" />
-                      <span className="text-sm font-extrabold text-[var(--wh-ink-primary)]">
-                        {task.donationTitle} ({task.allocatedQty || task.requestedQty}{' '}
-                        {task.donationUnit})
+                      <span className="font-winter-display text-sm font-extrabold text-[var(--wh-ink-primary)]">
+                        {task.donationTitle}
                       </span>
-                      <span
-                        className={`font-winter-mono rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${statusBadge(task.status)}`}
-                      >
-                        {task.status}
-                      </span>
+                      <StatusBadge status={task.status} />
                     </div>
-                    <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-700">
-                      <Calendar className="h-3.5 w-3.5 text-[#1d4ed8]" />
-                      {task.pickupDate
-                        ? `${task.pickupDate} (${task.pickupTimeWindow}) · Schedule: ${task.scheduleStatus}`
-                        : 'Awaiting NGO pickup schedule'}
-                    </p>
                     {task.requirementReviewFlag && task.requirementChangeNote && (
                       <p className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">
                         <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
@@ -151,85 +152,124 @@ export function VolunteerAssignmentsPanel({
                     <button
                       type="button"
                       onClick={() => onInspectDetail(task.allocationId)}
-                      className="font-winter-mono rounded-lg border border-[var(--wh-border-ice)] bg-white px-2.5 py-1 text-[10.5px] font-semibold text-[#1d4ed8] hover:bg-blue-50"
+                      className="font-winter-mono rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-1.5 text-[10.5px] font-semibold text-[#1d4ed8] hover:bg-blue-50"
                     >
                       Task Details
                     </button>
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
-                    <p className="font-winter-mono mb-1 flex items-center gap-1 text-[10.5px] font-bold text-slate-600 uppercase">
-                      <MapPin className="h-3.5 w-3.5 text-[#1d4ed8]" />
-                      Authorized Pickup Location
-                    </p>
-                    <p className="font-semibold text-[var(--wh-ink-primary)]">
-                      Donor: {task.donorName}
-                      {task.donorPhone ? ` · ${task.donorPhone}` : ''}
-                    </p>
-                    <p className="text-slate-700">
-                      {task.pickupAddress || task.city}
-                      {task.pickupInstructions ? ` · Notes: ${task.pickupInstructions}` : ''}
-                    </p>
-                  </div>
+                <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  <DataField
+                    icon={Package}
+                    label="Assigned Quantity"
+                    value={`${task.allocatedQty || task.requestedQty} ${task.donationUnit}`}
+                    hint={
+                      task.status === 'COMPLETED'
+                        ? `Delivered: ${task.deliveredQty ?? task.allocatedQty} ${task.donationUnit}`
+                        : ['COLLECTED', 'IN_TRANSIT', 'DELIVERED'].includes(task.status) &&
+                            Number(task.collectedQty || task.allocatedQty || 0) > 0
+                          ? `Collected: ${task.collectedQty || task.allocatedQty} ${task.donationUnit}`
+                          : undefined
+                    }
+                  />
+                  <DataField
+                    icon={Calendar}
+                    label="Pickup Schedule"
+                    value={
+                      task.pickupDate
+                        ? `${task.pickupDate} (${task.pickupTimeWindow})`
+                        : 'Awaiting NGO schedule'
+                    }
+                    hint={`Schedule status: ${task.scheduleStatus || 'NOT_SCHEDULED'}`}
+                  />
+                  <DataField
+                    icon={MapPin}
+                    label="Authorized Pickup Location"
+                    value={`${task.donorName}${task.donorPhone ? ` · ${task.donorPhone}` : ''}`}
+                    hint={`${task.pickupAddress || task.city}${task.pickupInstructions ? ` · Notes: ${task.pickupInstructions}` : ''}`}
+                  />
+                  <DataField
+                    icon={PackageCheck}
+                    label="Deliver To Shelter"
+                    value={`${task.ngoName}${task.ngoPhone ? ` · ${task.ngoPhone}` : ''}`}
+                    hint={task.ngoAddress || task.ngoCity}
+                  />
+                </dl>
 
-                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
-                    <p className="font-winter-mono mb-1 flex items-center gap-1 text-[10.5px] font-bold text-slate-600 uppercase">
-                      <PackageCheck className="h-3.5 w-3.5 text-emerald-700" />
-                      Deliver To Shelter
-                    </p>
-                    <p className="font-semibold text-[var(--wh-ink-primary)]">
-                      {task.ngoName}
-                      {task.ngoPhone ? ` · ${task.ngoPhone}` : ''}
-                    </p>
-                    <p className="text-slate-700">{task.ngoAddress || task.ngoCity}</p>
-                  </div>
-                </div>
+                {canRequestOtp && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 font-semibold text-indigo-950">
+                        <KeyRound className="h-4 w-4 text-indigo-700" />
+                        <span>
+                          {otpActive
+                            ? `Pickup OTP Sent to Donor (${task.otpState.attempts}/${task.otpState.maxAttempts} attempts · expires ${new Date(task.otpState.expiresAt).toLocaleTimeString()})`
+                            : task.otpState?.expired
+                              ? 'Previous OTP expired — request a new Pickup OTP'
+                              : task.otpState?.attempts >= (task.otpState?.maxAttempts || 5)
+                                ? 'OTP attempts exhausted — request a new Pickup OTP'
+                                : 'Pickup Verification Required Before Collection'}
+                        </span>
+                      </div>
 
-                {canVerifyOtp && (
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault()
-                      const ok = await onVerifyOtp(
-                        task.allocationId,
-                        otpInputs[task.allocationId] || '',
-                      )
-                      if (ok) {
-                        setOtpInputs((prev) => ({ ...prev, [task.allocationId]: '' }))
-                      }
-                    }}
-                    className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3"
-                  >
-                    <KeyRound className="h-4 w-4 text-indigo-700" />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      required
-                      value={otpInputs[task.allocationId] || ''}
-                      onChange={(e) =>
-                        setOtpInputs((prev) => ({
-                          ...prev,
-                          [task.allocationId]: e.target.value,
-                        }))
-                      }
-                      placeholder="Enter 6-digit Donor OTP"
-                      className="w-48 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 font-winter-mono text-xs"
-                    />
-                    <button
-                      type="submit"
-                      disabled={isBusy}
-                      className="wh-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
-                    >
-                      Verify Pickup OTP
-                    </button>
-                  </form>
+                      {onRequestOtp && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onRequestOtp(task.allocationId)}
+                          className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                        >
+                          {task.otpState?.issued ? 'Resend / Request New OTP' : 'Request Pickup OTP'}
+                        </button>
+                      )}
+                    </div>
+
+                    {canVerifyOtp && (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault()
+                          const ok = await onVerifyOtp(
+                            task.allocationId,
+                            otpInputs[task.allocationId] || '',
+                          )
+                          if (ok) {
+                            setOtpInputs((prev) => ({ ...prev, [task.allocationId]: '' }))
+                          }
+                        }}
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="\d{6}"
+                          maxLength={6}
+                          required
+                          value={otpInputs[task.allocationId] || ''}
+                          onChange={(e) =>
+                            setOtpInputs((prev) => ({
+                              ...prev,
+                              [task.allocationId]: e.target.value.replace(/\D/g, '').slice(0, 6),
+                            }))
+                          }
+                          placeholder="Enter 6-digit Donor OTP"
+                          className="w-48 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 font-winter-mono text-xs"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isBusy}
+                          className="wh-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
+                        >
+                          Verify Pickup OTP
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 )}
 
-                {task.status === 'OTP_VERIFIED' && !task.donorHandoverConfirmedAt && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
-                    OTP verified. Waiting for Donor to click <strong>Confirm Handover</strong> before marking items collected.
+                {task.status === 'OTP_VERIFIED' && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
+                    Pickup OTP verified! Click <strong>Confirm Collection</strong> below to confirm you picked up the items before marking In Transit.
                   </div>
                 )}
 
@@ -397,6 +437,6 @@ export function VolunteerAssignmentsPanel({
           })}
         </div>
       )}
-    </section>
+    </InformationCard>
   )
 }

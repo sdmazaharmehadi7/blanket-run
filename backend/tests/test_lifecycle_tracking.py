@@ -55,6 +55,14 @@ class InMemoryRequirementsTable:
             raise MockConditionalCheckFailed("Insufficient remainingQuantity")
         if "#rec >= :allocatedQty" in cond and int(item.get("receivedQuantity", 0)) < int(ExpressionAttributeValues[":allocatedQty"]):
             raise MockConditionalCheckFailed("Insufficient receivedQuantity")
+        if "#s <> :closedStatus" in cond and item.get("status") == ExpressionAttributeValues[":closedStatus"]:
+            raise MockConditionalCheckFailed("Requirement is CLOSED")
+        if "(attribute_not_exists(#cm) OR #cm = :curCommitted)" in cond:
+            if "committedQuantity" in item and int(item.get("committedQuantity", 0)) != int(ExpressionAttributeValues[":curCommitted"]):
+                raise MockConditionalCheckFailed("Requirement committedQuantity race")
+        if "(attribute_not_exists(#rec) OR #rec = :curFulfilled)" in cond:
+            if "receivedQuantity" in item and int(item.get("receivedQuantity", 0)) != int(ExpressionAttributeValues[":curFulfilled"]):
+                raise MockConditionalCheckFailed("Requirement receivedQuantity race")
         updated = dict(item)
         for clause in UpdateExpression.replace("SET ", "", 1).split(", "):
             nt, vt = clause.split(" = ")
@@ -157,12 +165,16 @@ class InMemoryAllocationsTable:
                     raise MockConditionalCheckFailed("Status race")
                 if "#ou = :false" in ConditionExpression and item.get("otpUsed", False) is not False:
                     raise MockConditionalCheckFailed("OTP used")
+                if "#oh = :storedHash" in ConditionExpression and item.get("otpHash") != ExpressionAttributeValues[":storedHash"]:
+                    raise MockConditionalCheckFailed("OTP replaced or invalidated")
                 if "#oa = :curAtt" in ConditionExpression and int(item.get("otpAttempts", 0)) != int(ExpressionAttributeValues[":curAtt"]):
                     raise MockConditionalCheckFailed("OTP attempts race")
                 if "#oa < #om" in ConditionExpression and int(item.get("otpAttempts", 0)) >= int(item.get("otpMaxAttempts", 5)):
                     raise MockConditionalCheckFailed("OTP locked")
                 if "attribute_exists(#dh)" in ConditionExpression and not item.get("donorHandoverConfirmedAt"):
                     raise MockConditionalCheckFailed("Missing donor handover confirmation")
+                if "(attribute_not_exists(#rfr) OR #rfr = :false)" in ConditionExpression and item.get("requirementFulfilledRecorded") is True:
+                    raise MockConditionalCheckFailed("Completion already recorded")
 
             updated = dict(item)
             expr = UpdateExpression.strip()
@@ -596,6 +608,9 @@ def test_complete_end_to_end_11_step_lifecycle_partial_allocation_and_otp():
     assert conf["statusCode"] == 200
     assert json.loads(conf["body"])["allocation"]["status"] == "SCHEDULE_CONFIRMED"
 
+    # Confirm NO OTP exists after NGO acceptance & NGO claim approval
+    assert not alloc_tbl.items[a1["allocationId"]].get("otpHash")
+
     # Vol-1 marks arrived
     arr = _call_alloc(
         "vol-1", "POST", f"/allocations/{a1['allocationId']}/arrive", world,
@@ -603,34 +618,67 @@ def test_complete_end_to_end_11_step_lifecycle_partial_allocation_and_otp():
     )
     assert arr["statusCode"] == 200
 
-    # NGO cannot generate OTP (Donor only)
+    # Donor, NGO, and unassigned Volunteer CANNOT request OTP (403)
+    for bad_actor in ("donor-1", "ngo-1", "vol-2"):
+        assert _call_alloc(
+            bad_actor, "POST", f"/allocations/{a1['allocationId']}/otp/request", world,
+            path_params={"allocationId": a1["allocationId"]},
+        )["statusCode"] == 403
     assert _call_alloc(
-        "ngo-1", "POST", f"/allocations/{a1['allocationId']}/otp", world,
+        "donor-1", "POST", f"/allocations/{a1['allocationId']}/otp", world,
         path_params={"allocationId": a1["allocationId"]},
     )["statusCode"] == 403
 
-    # Donor generates OTP -> stored hashed only!
-    otp_res = _call_alloc(
-        "donor-1", "POST", f"/allocations/{a1['allocationId']}/otp", world,
+    # Collection & IN_TRANSIT blocked before OTP verification (409)
+    assert _call_alloc(
+        "vol-1", "POST", f"/allocations/{a1['allocationId']}/collect", world,
+        path_params={"allocationId": a1["allocationId"]},
+    )["statusCode"] == 409
+    assert _call_alloc(
+        "vol-1", "POST", f"/allocations/{a1['allocationId']}/in-transit", world,
+        path_params={"allocationId": a1["allocationId"]},
+    )["statusCode"] == 409
+
+    # Approved Volunteer requests Pickup OTP -> response NEVER contains plaintext OTP or secrets!
+    otp_req_res = _call_alloc(
+        "vol-1", "POST", f"/allocations/{a1['allocationId']}/otp/request", world,
         path_params={"allocationId": a1["allocationId"]},
     )
-    assert otp_res["statusCode"] == 200
-    otp_code = json.loads(otp_res["body"])["pickupOtp"]
+    assert otp_req_res["statusCode"] == 200
+    vol_alloc = json.loads(otp_req_res["body"])["allocation"]
+    assert "pickupOtp" not in otp_req_res["body"]
+    assert "donorOtp" not in vol_alloc["otpState"]
+    assert "otpHash" not in vol_alloc and "otpSalt" not in vol_alloc and "otpSealed" not in vol_alloc
+
+    # Stored DDB record stores PBKDF2 hash & sealed payload, NOT plaintext OTP; NGO never sees donorOtp
+    ngo_allocs = json.loads(_call_alloc("ngo-1", "GET", "/allocations", world)["body"])["allocations"]
+    assert "donorOtp" not in ngo_allocs[0]["otpState"]
+
+    # Donor sees active 6-digit OTP in secure Pickup Verification section (with 5-min TTL)
+    donor_allocs = json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"]
+    assert "otpHash" not in donor_allocs[0] and "otpSealed" not in donor_allocs[0]
+    otp_code = donor_allocs[0]["otpState"]["donorOtp"]
+    assert len(otp_code) == 6 and otp_code.isdigit()
     stored_alloc = alloc_tbl.items[a1["allocationId"]]
     assert stored_alloc["otpHash"] != otp_code and len(stored_alloc["otpHash"]) == 64
+    assert otp_code not in json.dumps(stored_alloc)  # plaintext OTP never stored in DynamoDB!
+    assert (datetime.fromisoformat(stored_alloc["otpExpiresAt"]) - datetime.fromisoformat(stored_alloc["otpIssuedAt"])).total_seconds() == 300
 
-    # Ensure GET responses never leak otpHash, otpSalt, or plaintext OTP
-    donor_allocs = json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"]
-    assert "otpHash" not in donor_allocs[0]
-    assert "pickupOtp" not in donor_allocs[0]
+    # Notification sent to Donor without plaintext OTP in notification DB row
+    donor_nots = json.loads(
+        notifications.lambda_handler(_ev("donor-1", "GET", "/notifications"), None, notifications_table=notif_tbl, users_table=users)["body"]
+    )["notifications"]
+    assert any(n["eventType"] == "OTP_REQUESTED" and otp_code not in n["message"] for n in donor_nots)
 
-    # Volunteer verifies OTP -> OTP_VERIFIED
-    ver = _call_alloc(
-        "vol-1", "POST", f"/allocations/{a1['allocationId']}/otp/verify", world,
-        path_params={"allocationId": a1["allocationId"]}, body={"otp": otp_code},
-    )
-    assert ver["statusCode"] == 200
-    assert json.loads(ver["body"])["allocation"]["status"] == "OTP_VERIFIED"
+    # Concurrent verification race -> EXACTLY one 200 and one 409 conflict
+    import concurrent.futures as _cf
+    with _cf.ThreadPoolExecutor(max_workers=2) as pool:
+        fv1 = pool.submit(_call_alloc, "vol-1", "POST", f"/allocations/{a1['allocationId']}/otp/verify", world, {"allocationId": a1["allocationId"]}, None, {"otp": otp_code})
+        fv2 = pool.submit(_call_alloc, "vol-1", "POST", f"/allocations/{a1['allocationId']}/otp/verify", world, {"allocationId": a1["allocationId"]}, None, {"otp": otp_code})
+        vr1, vr2 = fv1.result(), fv2.result()
+    assert sorted([vr1["statusCode"], vr2["statusCode"]]) == [200, 409]
+    win_vr = vr1 if vr1["statusCode"] == 200 else vr2
+    assert json.loads(win_vr["body"])["allocation"]["status"] == "OTP_VERIFIED"
 
     # Replay OTP -> rejected (409)
     assert _call_alloc(
@@ -638,19 +686,23 @@ def test_complete_end_to_end_11_step_lifecycle_partial_allocation_and_otp():
         path_params={"allocationId": a1["allocationId"]}, body={"otp": otp_code},
     )["statusCode"] == 409
 
-    # Volunteer cannot mark collected before Donor handover confirmation
+    # IN_TRANSIT blocked before collection confirmation (409)
     assert _call_alloc(
-        "vol-1", "POST", f"/allocations/{a1['allocationId']}/collect", world,
+        "vol-1", "POST", f"/allocations/{a1['allocationId']}/in-transit", world,
         path_params={"allocationId": a1["allocationId"]},
     )["statusCode"] == 409
 
-    # Donor confirms handover -> Volunteer collects -> Volunteer delivers -> NGO completes
+    # Volunteer collects immediately after verification (optional donor handover also accepted) -> in-transit -> deliver -> NGO complete
     assert _call_alloc(
         "donor-1", "POST", f"/allocations/{a1['allocationId']}/confirm-handover", world,
         path_params={"allocationId": a1["allocationId"]},
     )["statusCode"] == 200
     assert _call_alloc(
         "vol-1", "POST", f"/allocations/{a1['allocationId']}/collect", world,
+        path_params={"allocationId": a1["allocationId"]},
+    )["statusCode"] == 200
+    assert _call_alloc(
+        "vol-1", "POST", f"/allocations/{a1['allocationId']}/in-transit", world,
         path_params={"allocationId": a1["allocationId"]},
     )["statusCode"] == 200
     assert _call_alloc(
@@ -720,25 +772,54 @@ def test_otp_expiry_attempt_limits_and_pickup_cancel_restores_quantity():
     _call_alloc("ngo-1", "POST", f"/allocations/{aid}/schedule", world, path_params={"allocationId": aid}, body={"pickupDate": "2026-12-21", "pickupTimeWindow": "2 PM - 4 PM"})
     _call_alloc("donor-1", "POST", f"/allocations/{aid}/schedule/confirm", world, path_params={"allocationId": aid})
 
-    # Generate OTP & exhaust 5 invalid attempts
-    otp1 = json.loads(_call_alloc("donor-1", "POST", f"/allocations/{aid}/otp", world, path_params={"allocationId": aid})["body"])["pickupOtp"]
-    wrong = "000000" if otp1 != "000000" else "111111"
+    # Volunteer requests OTP -> resend invalidates previous OTP -> 5 wrong attempts lock -> request new OTP -> simulate expiry
+    assert _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/request", world, path_params={"allocationId": aid})["statusCode"] == 200
+    otp1 = json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"][0]["otpState"]["donorOtp"]
+
+    # Resend / request new OTP MUST invalidate otp1 immediately!
+    assert _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/request", world, path_params={"allocationId": aid})["statusCode"] == 200
+    otp_fresh = json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"][0]["otpState"]["donorOtp"]
+    if otp1 != otp_fresh:
+        assert _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": otp1})["statusCode"] == 400
+
+    # Request a clean OTP and exhaust 5 invalid attempts -> 6th attempt even with right code is locked (409)
+    assert _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/request", world, path_params={"allocationId": aid})["statusCode"] == 200
+    otp_fresh = json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"][0]["otpState"]["donorOtp"]
+
+    # Exhaust 5 invalid attempts -> 6th attempt even with right code is locked (409)
+    wrong = "000000" if otp_fresh != "000000" else "111111"
     for _ in range(5):
         bad = _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": wrong})
         assert bad["statusCode"] == 400
-    # 6th attempt even with right code is locked (409)
-    assert _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": otp1})["statusCode"] == 409
+    assert _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": otp_fresh})["statusCode"] == 409
 
-    # Regenerate OTP, then simulate expiry
-    otp2 = json.loads(_call_alloc("donor-1", "POST", f"/allocations/{aid}/otp", world, path_params={"allocationId": aid})["body"])["pickupOtp"]
-    alloc_tbl.items[aid]["otpExpiresAt"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-    exp_res = _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": otp2})
+    # Volunteer requests new OTP, then test reassignment invalidates it cleanly
+    assert _call_alloc("vol-1", "POST", f"/allocations/{aid}/otp/request", world, path_params={"allocationId": aid})["statusCode"] == 200
+    otp_pre_release = json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"][0]["otpState"]["donorOtp"]
+    assert _call_alloc("ngo-1", "POST", f"/allocations/{aid}/release", world, path_params={"allocationId": aid}, body={"reason": "Reassigning volunteer"})["statusCode"] == 200
+    assert "otpHash" not in alloc_tbl.items[aid]
+    assert "otpSealed" not in alloc_tbl.items[aid]
+    # Reassign vol-2 and confirm old OTP cannot verify
+    c2_res = _call_alloc("vol-2", "POST", f"/volunteer/pickups/{aid}/claim", world, path_params={"allocationId": aid})
+    c2_id = json.loads(c2_res["body"])["claim"]["claimId"]
+    assert _call_alloc("ngo-1", "POST", f"/ngo/claims/{c2_id}/approve", world, path_params={"claimId": c2_id})["statusCode"] == 200
+    assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": otp_pre_release})["statusCode"] == 400
+
+    # Request OTP as vol-2, then simulate 5-min expiry
+    assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/otp/request", world, path_params={"allocationId": aid})["statusCode"] == 200
+    otp2 = json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"][0]["otpState"]["donorOtp"]
+    alloc_tbl.items[aid]["otpExpiresAt"] = (datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat()
+    exp_res = _call_alloc("vol-2", "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": otp2})
     assert exp_res["statusCode"] == 400
     assert "expired" in json.loads(exp_res["body"])["message"].lower()
+    assert alloc_tbl.items[aid]["otpUsed"] is True
 
-    # Cancel pickup -> restores quantityAvailable back to 10 & Donation status AVAILABLE
+    # Cancel pickup -> invalidates OTP & restores quantityAvailable back to 10 & Donation status AVAILABLE
+    assert _call_alloc("vol-2", "POST", f"/allocations/{aid}/otp/request", world, path_params={"allocationId": aid})["statusCode"] == 200
     can_res = _call_alloc("donor-1", "POST", f"/allocations/{aid}/cancel", world, path_params={"allocationId": aid}, body={"reason": "Donor unavailable"})
     assert can_res["statusCode"] == 200
+    assert "otpHash" not in alloc_tbl.items[aid]
+    assert alloc_tbl.items[aid]["otpUsed"] is True
     assert don_tbl.items[did]["quantityAvailable"] == 10
     assert don_tbl.items[did]["quantityAllocated"] == 0
     assert don_tbl.items[did]["status"] == "AVAILABLE"

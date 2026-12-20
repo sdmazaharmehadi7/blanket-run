@@ -172,6 +172,22 @@ def _validate_requirement_fields(payload: dict, *, partial: bool = False) -> dic
     return cleaned
 
 
+def _enrich_requirement(item: dict) -> dict:
+    row = dict(item)
+    required = max(0, int(row.get("requiredQuantity", 0) or 0))
+    fulfilled = max(0, int(row.get("fulfilledQuantity", row.get("receivedQuantity", 0)) or 0))
+    remaining = max(0, required - fulfilled) if row.get("status") != "CLOSED" else 0
+    committed = max(0, int(row.get("committedQuantity", 0) or 0))
+    pct = round(min(100.0, (fulfilled / required) * 100.0), 1) if required > 0 else 0.0
+    row["requiredQuantity"] = required
+    row["fulfilledQuantity"] = fulfilled
+    row["receivedQuantity"] = fulfilled
+    row["remainingQuantity"] = remaining
+    row["committedQuantity"] = committed
+    row["fulfillmentPercentage"] = pct
+    return row
+
+
 def list_ngo_requirements(
     *,
     ngo_id: str,
@@ -187,7 +203,7 @@ def list_ngo_requirements(
         ExpressionAttributeValues={":ngoId": ngo_id},
         ScanIndexForward=False,
     )
-    return resp.get("Items", [])
+    return [_enrich_requirement(r) for r in resp.get("Items", [])]
 
 
 def create_ngo_requirement(
@@ -214,8 +230,10 @@ def create_ngo_requirement(
         "category": cleaned["category"],
         "itemName": cleaned["itemName"],
         "requiredQuantity": cleaned["requiredQuantity"],
+        "fulfilledQuantity": 0,
         "receivedQuantity": 0,
         "remainingQuantity": cleaned["requiredQuantity"],
+        "committedQuantity": 0,
         "minCondition": cleaned["minCondition"],
         "urgency": cleaned["urgency"],
         "requiredByDate": cleaned.get("requiredByDate", ""),
@@ -239,7 +257,7 @@ def create_ngo_requirement(
         Item=item,
         ConditionExpression="attribute_not_exists(requirementId)",
     )
-    return item
+    return _enrich_requirement(item)
 
 
 def _get_allocations_table_optional(allocations_table=None):
@@ -401,9 +419,12 @@ def update_ngo_requirement(
     cleaned = _validate_requirement_fields(payload, partial=True)
     now = _now_iso()
     if "requiredQuantity" in cleaned:
-        received = int(existing.get("receivedQuantity", 0))
-        cleaned["remainingQuantity"] = max(0, cleaned["requiredQuantity"] - received)
-        cleaned["excessQuantity"] = max(0, received - cleaned["requiredQuantity"])
+        fulfilled = int(existing.get("fulfilledQuantity", existing.get("receivedQuantity", 0)) or 0)
+        committed = int(existing.get("committedQuantity", 0) or 0)
+        cleaned["fulfilledQuantity"] = fulfilled
+        cleaned["receivedQuantity"] = fulfilled
+        cleaned["remainingQuantity"] = max(0, cleaned["requiredQuantity"] - fulfilled)
+        cleaned["excessQuantity"] = max(0, (fulfilled + committed) - cleaned["requiredQuantity"])
         if cleaned["remainingQuantity"] == 0 and cleaned.get("status", existing.get("status")) != "PAUSED":
             cleaned["status"] = "FULFILLED"
         elif cleaned["remainingQuantity"] > 0 and existing.get("status") == "FULFILLED":
@@ -414,7 +435,8 @@ def update_ngo_requirement(
         {
             "event": "REQUIREMENT_UPDATED",
             "requiredQuantity": cleaned.get("requiredQuantity", int(existing.get("requiredQuantity", 0))),
-            "receivedQuantity": int(existing.get("receivedQuantity", 0)),
+            "fulfilledQuantity": int(existing.get("fulfilledQuantity", existing.get("receivedQuantity", 0)) or 0),
+            "receivedQuantity": int(existing.get("fulfilledQuantity", existing.get("receivedQuantity", 0)) or 0),
             "remainingQuantity": cleaned.get("remainingQuantity", int(existing.get("remainingQuantity", 0))),
             "excessQuantity": cleaned.get("excessQuantity", int(existing.get("excessQuantity", 0))),
             "actorId": ngo_id,
@@ -449,7 +471,7 @@ def update_ngo_requirement(
             allocations_table=allocations_table,
             notifications_table=notifications_table,
         )
-        return updated_req
+        return _enrich_requirement(updated_req)
     except Exception as exc:
         if is_conditional_check_failed(exc):
             raise RequirementConflictError("Requirement updated concurrently.") from exc
@@ -505,7 +527,7 @@ def close_ngo_requirement(
             allocations_table=allocations_table,
             notifications_table=notifications_table,
         )
-        return closed_req
+        return _enrich_requirement(closed_req)
     except Exception as exc:
         if is_conditional_check_failed(exc):
             raise RequirementConflictError("Requirement updated concurrently.") from exc
@@ -576,8 +598,23 @@ def list_active_shelter_needs(
                 "category": r.get("category", ""),
                 "itemName": r.get("itemName", ""),
                 "requiredQuantity": int(r.get("requiredQuantity", 0)),
-                "receivedQuantity": int(r.get("receivedQuantity", 0)),
+                "fulfilledQuantity": int(r.get("fulfilledQuantity", r.get("receivedQuantity", 0)) or 0),
+                "receivedQuantity": int(r.get("fulfilledQuantity", r.get("receivedQuantity", 0)) or 0),
                 "remainingQuantity": int(r.get("remainingQuantity", 0)),
+                "committedQuantity": int(r.get("committedQuantity", 0) or 0),
+                "fulfillmentPercentage": round(
+                    min(
+                        100.0,
+                        (
+                            int(r.get("fulfilledQuantity", r.get("receivedQuantity", 0)) or 0)
+                            / max(1, int(r.get("requiredQuantity", 0) or 0))
+                        )
+                        * 100.0,
+                    ),
+                    1,
+                )
+                if int(r.get("requiredQuantity", 0) or 0) > 0
+                else 0.0,
                 "minCondition": r.get("minCondition", ""),
                 "urgency": r.get("urgency", "MEDIUM"),
                 "requiredByDate": r.get("requiredByDate", ""),

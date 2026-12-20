@@ -326,12 +326,21 @@ export function NgoRequirementsPanel({
           No shelter requirements added yet. Create your first requirement to boost matching accuracy and urgency scoring.
         </p>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="NGO shelter requirements list"
+          className="wh-scrollable-list wh-thin-scrollbar grid grid-cols-1 gap-4 lg:grid-cols-2"
+        >
           {requirements.map((req) => {
             const total = Math.max(1, Number(req.requiredQuantity || 1))
-            const received = Number(req.receivedQuantity || 0)
+            const received = Number(req.fulfilledQuantity ?? req.receivedQuantity ?? 0)
             const remaining = Number(req.remainingQuantity ?? Math.max(0, total - received))
-            const pct = Math.min(100, Math.round((received / total) * 100))
+            const committed = Number(req.committedQuantity || 0)
+            const pct =
+              req.fulfillmentPercentage != null
+                ? Math.min(100, Number(req.fulfillmentPercentage))
+                : Math.min(100, Math.round((received / total) * 100))
             const isClosed = req.status === 'CLOSED'
             const isBusy = busyId === req.requirementId
 
@@ -368,7 +377,8 @@ export function NgoRequirementsPanel({
                 <div>
                   <div className="mb-1 flex items-center justify-between text-xs font-semibold">
                     <span className="text-[var(--wh-ink-secondary)]">
-                      Fulfilled: {received} / {total} ({remaining} remaining)
+                      Fulfilled: {received} / {total} ({remaining} remaining
+                      {committed > 0 ? `, ${committed} in progress` : ''})
                     </span>
                     <span className="font-winter-mono text-[#1d4ed8]">{pct}%</span>
                   </div>

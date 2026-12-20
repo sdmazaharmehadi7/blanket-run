@@ -216,6 +216,12 @@ class FileBackedTable:
         if ConditionExpression and "#ou = :false" in ConditionExpression:
             if item.get("otpUsed", False) is not False:
                 raise LocalConditionalCheckFailed("OTP already used")
+        if ConditionExpression and "#oh = :storedHash" in ConditionExpression:
+            if item.get("otpHash") != ExpressionAttributeValues[":storedHash"]:
+                raise LocalConditionalCheckFailed("OTP replaced or invalidated")
+        if ConditionExpression and "#oa = :curAtt" in ConditionExpression:
+            if int(item.get("otpAttempts", 0)) != int(ExpressionAttributeValues[":curAtt"]):
+                raise LocalConditionalCheckFailed("OTP attempts race")
         if ConditionExpression and "#oa < #om" in ConditionExpression:
             if int(item.get("otpAttempts", 0)) >= int(item.get("otpMaxAttempts", 5)):
                 raise LocalConditionalCheckFailed("OTP attempts exhausted")
@@ -225,6 +231,24 @@ class FileBackedTable:
         if ConditionExpression and "#s <> :newStatus" in ConditionExpression:
             if item.get("status") == ExpressionAttributeValues[":newStatus"]:
                 raise LocalConditionalCheckFailed("Status conflict")
+        if ConditionExpression and "#s <> :closedStatus" in ConditionExpression:
+            if item.get("status") == ExpressionAttributeValues[":closedStatus"]:
+                raise LocalConditionalCheckFailed("Requirement is CLOSED")
+        if ConditionExpression and "#s = :delivered" in ConditionExpression:
+            if item.get("status") != ExpressionAttributeValues[":delivered"]:
+                raise LocalConditionalCheckFailed("Allocation is not DELIVERED")
+        if ConditionExpression and "(attribute_not_exists(#rfr) OR #rfr = :false)" in ConditionExpression:
+            if item.get("requirementFulfilledRecorded") is True:
+                raise LocalConditionalCheckFailed("Completion already recorded")
+        if ConditionExpression and "(attribute_not_exists(#cm) OR #cm = :curCommitted)" in ConditionExpression:
+            if "committedQuantity" in item and int(item.get("committedQuantity", 0)) != int(ExpressionAttributeValues[":curCommitted"]):
+                raise LocalConditionalCheckFailed("Requirement committedQuantity race")
+        if ConditionExpression and "(attribute_not_exists(#rec) OR #rec = :curFulfilled)" in ConditionExpression:
+            if "receivedQuantity" in item and int(item.get("receivedQuantity", 0)) != int(ExpressionAttributeValues[":curFulfilled"]):
+                raise LocalConditionalCheckFailed("Requirement receivedQuantity race")
+        if ConditionExpression and "(attribute_not_exists(#qd) OR #qd = :curDelivered)" in ConditionExpression:
+            if "quantityDelivered" in item and int(item.get("quantityDelivered", 0)) != int(ExpressionAttributeValues[":curDelivered"]):
+                raise LocalConditionalCheckFailed("Donation quantityDelivered race")
 
         updated = dict(item)
         expr = UpdateExpression.strip()
@@ -688,7 +712,7 @@ class LocalApiHandler(BaseHTTPRequestHandler):
                 claims_table=CLAIMS_TABLE, requirements_table=REQUIREMENTS_TABLE, users_table=USERS_TABLE,
                 notifications_table=NOTIFICATIONS_TABLE, s3_client=S3_CLIENT, ddb_client=DDB_TX_CLIENT,
             )
-        elif m := re.fullmatch(r"/allocations/([^/]+)/(accept|reject|assign-volunteer|assign|release|cancel-request/approve|cancel-request/reject|resolve-excess|schedule|schedule/confirm|pickup/delay|cancel|arriving|arrive|otp|otp/verify|confirm-handover|collect|in-transit|deliver|complete)", path):
+        elif m := re.fullmatch(r"/allocations/([^/]+)/(accept|reject|assign-volunteer|assign|release|cancel-request/approve|cancel-request/reject|resolve-excess|schedule|schedule/confirm|pickup/delay|cancel|arriving|arrive|otp/request|otp/verify|otp|confirm-handover|collect|in-transit|deliver|complete)", path):
             event["pathParameters"] = {"allocationId": m.group(1)}
             res = allocations.lambda_handler(
                 event, None, donations_table=DONATIONS_TABLE, allocations_table=ALLOCATIONS_TABLE,

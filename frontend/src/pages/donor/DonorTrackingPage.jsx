@@ -1,52 +1,39 @@
-import { useEffect, useState } from 'react'
-import { AlertCircle, Loader2 } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { AlertCircle } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
 import { fetchMyAllocations } from '../../api/allocationsApi'
 import { fetchDonorDonations } from '../../api/donationsApi'
 import { DashboardShell } from '../../components/dashboard/DashboardShell'
 import { DonorLifecyclePanel } from '../../components/donations/DonorLifecyclePanel'
+import { LoadingState } from '../../components/ui/UiPrimitives'
+import { CACHE_POLICIES, queryKeys } from '../../query/queryClient'
+import { useAuthCacheScope } from '../../query/useQueryScope'
 
 export function DonorTrackingPage() {
-  const [donations, setDonations] = useState([])
-  const [allocations, setAllocations] = useState([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState('')
+  const { userId, enabled } = useAuthCacheScope()
+  const [searchParams] = useSearchParams()
+  const initialDonationId = searchParams.get('donationId') || ''
 
-  const refresh = async () => {
-    setIsLoading(true)
-    setError('')
-    try {
-      const [donData, allocData] = await Promise.all([
-        fetchDonorDonations({ limit: 20 }),
-        fetchMyAllocations(),
-      ])
-      setDonations(donData.donations || [])
-      setAllocations(allocData.allocations || [])
-    } catch (err) {
-      setError(err?.message || 'Unable to load donation tracking.')
-    } finally {
-      setIsLoading(false)
-    }
-  }
+  const donQuery = useQuery({
+    queryKey: queryKeys.donorDonations(userId, { limit: 20 }),
+    queryFn: () => fetchDonorDonations({ limit: 20 }),
+    enabled,
+    staleTime: CACHE_POLICIES.MEDIUM,
+  })
 
-  useEffect(() => {
-    let active = true
-    Promise.all([fetchDonorDonations({ limit: 20 }), fetchMyAllocations()])
-      .then(([donData, allocData]) => {
-        if (!active) return
-        setDonations(donData.donations || [])
-        setAllocations(allocData.allocations || [])
-      })
-      .catch((err) => {
-        if (!active) return
-        setError(err?.message || 'Unable to load donation tracking.')
-      })
-      .finally(() => {
-        if (active) setIsLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [])
+  const allocQuery = useQuery({
+    queryKey: queryKeys.donorAllocations(userId),
+    queryFn: () => fetchMyAllocations(),
+    enabled,
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
+
+  const donations = donQuery.data?.donations || []
+  const allocations = allocQuery.data?.allocations || []
+  const isLoading = (donQuery.isPending && !donQuery.data) || (allocQuery.isPending && !allocQuery.data)
+  const error = donQuery.error?.message || allocQuery.error?.message || ''
+
+  const refresh = () => Promise.all([donQuery.refetch(), allocQuery.refetch()])
 
   return (
     <DashboardShell
@@ -56,23 +43,31 @@ export function DonorTrackingPage() {
       {error && (
         <div
           role="alert"
-          className="mb-5 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
+          className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
         >
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </span>
+          <button
+            type="button"
+            onClick={refresh}
+            className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-900 ring-1 ring-rose-300 hover:bg-rose-100"
+          >
+            Retry
+          </button>
         </div>
       )}
 
       {isLoading ? (
-        <div className="flex items-center gap-2 py-8 text-xs text-[var(--wh-ink-secondary)]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-          Loading donation lifecycle status...
-        </div>
+        <LoadingState message="Loading donation lifecycle status..." />
       ) : (
         <DonorLifecyclePanel
+          key={initialDonationId || 'default'}
           donations={donations}
           allocations={allocations}
           loading={isLoading}
+          initialDonationId={initialDonationId}
           onChanged={refresh}
         />
       )}

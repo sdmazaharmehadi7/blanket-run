@@ -218,6 +218,7 @@ export function AuthProvider({ children }) {
     try {
       await signOut({ global: false })
       clearAllPendingSignupProfiles()
+      window.dispatchEvent(new CustomEvent('blanketrun:auth-clear'))
       setUser(null)
       setProfile(null)
       setAuthState(AUTH_STATES.SIGNED_OUT)
@@ -246,6 +247,7 @@ export function AuthProvider({ children }) {
           const existingUser = await getCurrentUser()
           if (existingUser) {
             await signOut({ global: false })
+            window.dispatchEvent(new CustomEvent('blanketrun:auth-clear'))
           }
         } catch {
           // No active Cognito user; proceed to normal signIn

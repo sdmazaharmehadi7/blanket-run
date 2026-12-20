@@ -11,7 +11,16 @@ export function AcceptDonationModal({
 }) {
   const maxQty = Math.max(1, Number(donation?.quantityAvailable ?? 1))
   const [quantity, setQuantity] = useState(String(maxQty))
-  const [requirementId, setRequirementId] = useState(matchedRequirementId || '')
+  const activeRequirements = requirements.filter(
+    (r) => r.status === 'ACTIVE' && Number(r.remainingQuantity || 0) > 0,
+  )
+  const matchingReqs = activeRequirements.filter(
+    (r) => !donation?.category || r.category === donation.category,
+  )
+  const suggestedReqId =
+    matchedRequirementId ||
+    (matchingReqs.length === 1 ? matchingReqs[0].requirementId : '')
+  const [requirementId, setRequirementId] = useState(suggestedReqId)
   const [message, setMessage] = useState(
     'We will coordinate pickup promptly and distribute these supplies to families in our shelter.',
   )
@@ -21,10 +30,6 @@ export function AcceptDonationModal({
   )
 
   if (!donation) return null
-
-  const activeRequirements = requirements.filter(
-    (r) => r.status === 'ACTIVE' && Number(r.remainingQuantity || 0) > 0,
-  )
 
   const selectedReq = activeRequirements.find((r) => r.requirementId === requirementId)
 

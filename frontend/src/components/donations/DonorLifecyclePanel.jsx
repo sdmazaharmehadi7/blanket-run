@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AlertCircle,
   Ban,
   Building2,
   Calendar,
@@ -8,93 +8,93 @@ import {
   CheckCircle2,
   Copy,
   KeyRound,
-  Loader2,
-  RefreshCw,
+  MapPin,
+  Package,
   Truck,
+  UserCheck,
 } from 'lucide-react'
 import {
   cancelAllocationPickup,
   confirmDonorHandover,
   confirmPickupSchedule,
   fetchDonationTracking,
-  generatePickupOtp,
 } from '../../api/allocationsApi'
+import { invalidateAfterDonorLifecycleAction } from '../../query/cacheInvalidation'
+import { CACHE_POLICIES, queryKeys } from '../../query/queryClient'
+import { useAuthCacheScope } from '../../query/useQueryScope'
+import {
+  DataField,
+  EmptyState,
+  ErrorState,
+  FeedbackBanner,
+  InformationCard,
+  LoadingState,
+  SectionHeader,
+  StatusBadge,
+} from '../ui/UiPrimitives'
 import { DonationTrackingTimeline } from './DonationTrackingTimeline'
-
-function badgeStyle(status) {
-  if (status === 'COMPLETED') return 'bg-emerald-100 text-emerald-800'
-  if (status === 'CANCELLED' || status === 'REJECTED') return 'bg-rose-100 text-rose-800'
-  if (status === 'DELAYED') return 'bg-amber-100 text-amber-800'
-  return 'bg-blue-100 text-blue-800'
-}
 
 export function DonorLifecyclePanel({
   donations = [],
   allocations = [],
   loading = false,
+  initialDonationId = '',
   onChanged,
 }) {
+  const qc = useQueryClient()
+  const { userId, enabled } = useAuthCacheScope()
   const [busyId, setBusyId] = useState('')
   const [feedback, setFeedback] = useState(null)
   const [cancelTarget, setCancelTarget] = useState('')
   const [cancelReason, setCancelReason] = useState('')
-  const [otpByAllocation, setOtpByAllocation] = useState({})
   const [copiedId, setCopiedId] = useState('')
 
-  const [selectedDonationId, setSelectedDonationId] = useState('')
-  const [trackingResult, setTrackingResult] = useState(null)
+  const [selectedDonationId, setSelectedDonationId] = useState(initialDonationId)
+  const timelineSectionRef = useRef(null)
+  const hasScrolledToTimelineRef = useRef(false)
 
   const activeDonationId =
     selectedDonationId && donations.some((d) => d.donationId === selectedDonationId)
       ? selectedDonationId
       : donations[0]?.donationId || ''
 
-  useEffect(() => {
-    if (!activeDonationId) return
-    let active = true
-    fetchDonationTracking(activeDonationId)
-      .then((data) => {
-        if (active) setTrackingResult({ donationId: activeDonationId, data, error: '' })
-      })
-      .catch((err) => {
-        if (active) {
-          setTrackingResult({
-            donationId: activeDonationId,
-            data: null,
-            error: err?.message || 'Unable to load tracking timeline.',
-          })
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [activeDonationId, allocations])
+  const trackingQuery = useQuery({
+    queryKey: queryKeys.tracking(userId, 'DONOR', activeDonationId),
+    queryFn: () => fetchDonationTracking(activeDonationId),
+    enabled: Boolean(enabled && activeDonationId),
+    staleTime: CACHE_POLICIES.TRACKING,
+  })
 
-  const trackingLoading =
-    Boolean(activeDonationId) && trackingResult?.donationId !== activeDonationId
-  const tracking =
-    trackingResult?.donationId === activeDonationId ? trackingResult.data : null
-  const trackingError =
-    trackingResult?.donationId === activeDonationId ? trackingResult.error : ''
+  const trackingLoading = Boolean(activeDonationId) && trackingQuery.isPending && !trackingQuery.data
+  const tracking = trackingQuery.data || null
+  const trackingError = trackingQuery.error?.message || ''
 
   const acceptedAllocations = allocations.filter(
     (a) => a.status !== 'REQUESTED' && a.status !== 'REJECTED',
   )
   const donationsById = Object.fromEntries(donations.map((d) => [d.donationId, d]))
 
-  const runAction = async (id, fn, successText) => {
+  useEffect(() => {
+    hasScrolledToTimelineRef.current = false
+  }, [initialDonationId])
+
+  useEffect(() => {
+    if (!initialDonationId || loading || trackingLoading || hasScrolledToTimelineRef.current) return
+    hasScrolledToTimelineRef.current = true
+    const rafId = requestAnimationFrame(() => {
+      timelineSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+    return () => cancelAnimationFrame(rafId)
+  }, [initialDonationId, loading, trackingLoading])
+
+  const runAction = async (id, fn, successText, donationId = '') => {
     setBusyId(id)
     setFeedback(null)
     try {
       const res = await fn()
       setFeedback({ type: 'success', text: successText })
+      await invalidateAfterDonorLifecycleAction(qc, userId, donationId || activeDonationId)
       if (onChanged) await onChanged()
-      if (activeDonationId) {
-        const refreshed = await fetchDonationTracking(activeDonationId).catch(() => null)
-        if (refreshed) {
-          setTrackingResult({ donationId: activeDonationId, data: refreshed, error: '' })
-        }
-      }
       return res
     } catch (err) {
       setFeedback({
@@ -104,17 +104,6 @@ export function DonorLifecyclePanel({
       return null
     } finally {
       setBusyId('')
-    }
-  }
-
-  const handleGenerateOtp = async (allocationId) => {
-    const res = await runAction(
-      allocationId,
-      () => generatePickupOtp(allocationId),
-      'Single-use pickup OTP issued. Share it only with the arriving volunteer.',
-    )
-    if (res?.pickupOtp) {
-      setOtpByAllocation((prev) => ({ ...prev, [allocationId]: res }))
     }
   }
 
@@ -130,64 +119,50 @@ export function DonorLifecyclePanel({
 
   return (
     <div className="mt-6 space-y-6">
-      {feedback && (
-        <div
-          role="status"
-          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium ${
-            feedback.type === 'error'
-              ? 'border-rose-200 bg-rose-50 text-rose-800'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-          }`}
-        >
-          {feedback.type === 'error' ? (
-            <AlertCircle className="h-4 w-4 shrink-0" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
-      )}
+      <FeedbackBanner feedback={feedback} />
 
       {/* 1. NGO Accepted Allocations (Read-only visibility for Donor) */}
-      <section data-snow className="wh-glass-strong rounded-2xl p-5 sm:p-6">
-        <div className="mb-4 flex items-center justify-between gap-2">
-          <div>
-            <h2 className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)]">
-              NGO Accepted Allocations
-            </h2>
-            <p className="text-xs text-[var(--wh-ink-secondary)]">
-              Verified NGOs match and accept available donations directly. Track which shelters received your items.
-            </p>
-          </div>
-          <span className="font-winter-mono rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-[#1d4ed8]">
-            {acceptedAllocations.length} Allocations
-          </span>
-        </div>
+      <InformationCard className="space-y-4">
+        <SectionHeader
+          icon={Building2}
+          title="NGO Accepted Allocations"
+          subtitle="Verified NGOs match and accept available donations directly. Inspect allocated quantities and shelter recipients below."
+          badge={
+            <span className="font-winter-mono rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-[#1d4ed8]">
+              {acceptedAllocations.length} Allocations
+            </span>
+          }
+        />
 
         {loading ? (
-          <div className="flex items-center gap-2 py-4 text-xs text-[var(--wh-ink-secondary)]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-            Loading NGO allocations...
-          </div>
+          <LoadingState message="Loading NGO allocations..." />
         ) : acceptedAllocations.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-[var(--wh-border-ice)] bg-white/60 p-4 text-center text-xs text-[var(--wh-ink-secondary)]">
-            No NGO allocations yet. Verified NGOs can match and accept your available donations directly.
-          </p>
+          <EmptyState
+            icon={Building2}
+            title="No NGO allocations yet"
+            description="Verified NGOs can match and accept your available donations directly."
+          />
         ) : (
-          <div className="space-y-3">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="NGO accepted allocations list"
+            className="wh-scrollable-list wh-thin-scrollbar space-y-3"
+          >
             {acceptedAllocations.map((alloc) => {
               const don = donationsById[alloc.donationId]
               const remainingQty = don?.quantityAvailable ?? 0
+              const acceptedQty = alloc.allocatedQty || alloc.requestedQty || 0
               return (
                 <div
                   key={alloc.allocationId}
-                  className="rounded-xl border border-[var(--wh-border-ice)] bg-white/85 p-4"
+                  className="rounded-xl border border-[var(--wh-border-ice)] bg-white/90 p-4 space-y-3"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <Building2 className="h-4 w-4 text-[#1d4ed8]" />
-                        <span className="text-sm font-bold text-[var(--wh-ink-primary)]">
+                        <span className="text-sm font-extrabold text-[var(--wh-ink-primary)]">
                           {alloc.ngoName}
                         </span>
                         {alloc.ngoOrgRegId && (
@@ -195,63 +170,103 @@ export function DonorLifecyclePanel({
                             Reg: {alloc.ngoOrgRegId}
                           </span>
                         )}
-                        <span
-                          className={`font-winter-mono rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${badgeStyle(alloc.status)}`}
-                        >
-                          {alloc.status}
-                        </span>
+                        <StatusBadge status={alloc.status} />
                       </div>
                       <p className="text-xs text-[var(--wh-ink-secondary)]">
-                        For <strong>{alloc.donationTitle}</strong> · Accepted{' '}
-                        <strong>
-                          {alloc.allocatedQty || alloc.requestedQty} {alloc.donationUnit}
-                        </strong>
-                        {don ? ` · Remaining unallocated: ${remainingQty} ${don.unit || 'pieces'}` : ''}{' '}
-                        · {alloc.ngoCity || alloc.city} ·{' '}
-                        {alloc.createdAt ? new Date(alloc.createdAt).toLocaleString() : ''}
+                        Donation: <strong>{alloc.donationTitle}</strong>
+                        {alloc.createdAt
+                          ? ` · Accepted ${new Date(alloc.createdAt).toLocaleString()}`
+                          : ''}
                       </p>
-                      {alloc.ngoContactPerson && (
-                        <p className="text-[11px] text-slate-600">
-                          Contact: {alloc.ngoContactPerson}
-                          {alloc.ngoPhone ? ` (${alloc.ngoPhone})` : ''}
-                        </p>
-                      )}
-                      {alloc.message && (
-                        <p className="rounded-lg bg-blue-50/70 px-3 py-2 text-xs text-[var(--wh-ink-primary)]">
-                          &ldquo;{alloc.message}&rdquo;
-                        </p>
-                      )}
                     </div>
                   </div>
+
+                  <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    <DataField
+                      icon={Package}
+                      label="Accepted Quantity"
+                      value={`${acceptedQty} ${alloc.donationUnit}`}
+                      hint={
+                        alloc.status === 'COMPLETED'
+                          ? `Delivered: ${alloc.deliveredQty ?? acceptedQty} ${alloc.donationUnit}`
+                          : don
+                            ? `Remaining unallocated: ${remainingQty} ${don.unit || 'pieces'}`
+                            : undefined
+                      }
+                    />
+                    <DataField
+                      icon={MapPin}
+                      label="Shelter Location"
+                      value={alloc.ngoCity || alloc.city || '—'}
+                      hint={alloc.ngoAddress || undefined}
+                    />
+                    <DataField
+                      icon={UserCheck}
+                      label="NGO Contact"
+                      value={alloc.ngoContactPerson || alloc.ngoName}
+                      hint={alloc.ngoPhone || undefined}
+                    />
+                    <DataField
+                      icon={Calendar}
+                      label="Schedule State"
+                      value={
+                        alloc.pickupDate
+                          ? `${alloc.pickupDate} (${alloc.pickupTimeWindow})`
+                          : 'Not scheduled yet'
+                      }
+                      hint={`Schedule: ${alloc.scheduleStatus || 'NOT_SCHEDULED'}`}
+                    />
+                  </dl>
+
+                  {alloc.message && (
+                    <p className="rounded-xl border border-blue-100 bg-blue-50/70 px-3.5 py-2 text-xs text-[var(--wh-ink-primary)]">
+                      Shelter note: &ldquo;{alloc.message}&rdquo;
+                    </p>
+                  )}
                 </div>
               )
             })}
           </div>
         )}
-      </section>
+      </InformationCard>
 
       {/* 2. Accepted Pickups, Volunteer, Schedule & Secure OTP */}
-      <section data-snow className="wh-glass-strong rounded-2xl p-5 sm:p-6">
-        <div className="mb-4">
-          <h2 className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)]">
-            Volunteer Assignment, Pickup Schedule &amp; Secure OTP
-          </h2>
-          <p className="text-xs text-[var(--wh-ink-secondary)]">
-            Confirm pickup schedules, issue your single-use pickup OTP, and confirm physical handover.
-          </p>
-        </div>
+      <InformationCard className="space-y-4">
+        <SectionHeader
+          icon={Truck}
+          title="Volunteer Assignment, Pickup Schedule & Secure OTP"
+          subtitle="Confirm pickup schedules, disclose your single-use pickup OTP only to the arriving volunteer, and confirm physical handover."
+        />
 
         {acceptedAllocations.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-[var(--wh-border-ice)] bg-white/60 p-4 text-center text-xs text-[var(--wh-ink-secondary)]">
-            Assigned volunteers, pickup schedules, and OTP controls will appear once an NGO accepts your donation.
-          </p>
+          <EmptyState
+            icon={Truck}
+            title="No active pickup handovers"
+            description="Assigned volunteers, pickup schedules, and OTP controls will appear once an NGO accepts your donation."
+          />
         ) : (
-          <div className="space-y-4">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Pickup handovers and OTP controls list"
+            className="wh-scrollable-list wh-thin-scrollbar space-y-4"
+          >
             {acceptedAllocations.map((alloc) => {
               const isBusy = busyId === alloc.allocationId
-              const otpInfo = otpByAllocation[alloc.allocationId]
-              const otpEligible =
-                alloc.status === 'SCHEDULE_CONFIRMED' || alloc.status === 'VOLUNTEER_ARRIVED'
+              const otpActive = Boolean(alloc.otpState?.donorOtp)
+              const otpVerified =
+                Boolean(alloc.otpState?.verified) ||
+                ['OTP_VERIFIED', 'COLLECTED', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED'].includes(
+                  alloc.status,
+                )
+              const pickupCompleted = ['COLLECTED', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED'].includes(
+                alloc.status,
+              )
+              const awaitingOtpRequest =
+                Boolean(alloc.volunteerId) &&
+                !alloc.otpState?.requested &&
+                !otpVerified &&
+                !['CANCELLED', 'REJECTED'].includes(alloc.status)
               const canCancel = [
                 'ACCEPTED',
                 'VOLUNTEER_ASSIGNED',
@@ -264,23 +279,18 @@ export function DonorLifecyclePanel({
               return (
                 <div
                   key={alloc.allocationId}
-                  className="rounded-xl border border-[var(--wh-border-ice)] bg-white/85 p-4 space-y-3"
+                  className="rounded-xl border border-[var(--wh-border-ice)] bg-white/90 p-4 space-y-3"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
+                    <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-extrabold text-[var(--wh-ink-primary)]">
                           {alloc.donationTitle}
                         </span>
-                        <span
-                          className={`font-winter-mono rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${badgeStyle(alloc.status)}`}
-                        >
-                          {alloc.status}
-                        </span>
+                        <StatusBadge status={alloc.status} />
                       </div>
-                      <p className="mt-0.5 text-xs text-[var(--wh-ink-secondary)]">
-                        Accepted NGO: <strong>{alloc.ngoName}</strong> ({alloc.allocatedQty || alloc.requestedQty}{' '}
-                        {alloc.donationUnit}) · Drop-off: {alloc.ngoAddress || alloc.ngoCity}
+                      <p className="text-xs text-[var(--wh-ink-secondary)]">
+                        Accepted NGO: <strong>{alloc.ngoName}</strong>
                       </p>
                     </div>
                     <button
@@ -292,102 +302,141 @@ export function DonorLifecyclePanel({
                     </button>
                   </div>
 
-                  {/* Volunteer & Schedule Summary */}
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
-                      <div className="font-winter-mono mb-1 flex items-center gap-1.5 text-[10.5px] font-bold text-slate-600 uppercase">
-                        <Truck className="h-3.5 w-3.5 text-[#1d4ed8]" />
-                        Assigned Volunteer ({alloc.assignmentStatus})
-                      </div>
-                      {alloc.volunteerId ? (
-                        <p className="text-[var(--wh-ink-primary)]">
-                          <strong>{alloc.volunteerName}</strong>
-                          {alloc.volunteerVehicle ? ` · ${alloc.volunteerVehicle}` : ''}
-                          {alloc.volunteerPhone ? ` · Phone: ${alloc.volunteerPhone}` : ''}
-                        </p>
-                      ) : (
-                        <p className="text-slate-500">
-                          Awaiting NGO approval of submitted volunteer claims.
-                        </p>
-                      )}
-                    </div>
+                  {/* Structured Volunteer & Schedule Summary */}
+                  <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    <DataField
+                      icon={Package}
+                      label="Shipment Quantity"
+                      value={`Accepted: ${alloc.allocatedQty || alloc.requestedQty} ${alloc.donationUnit}`}
+                      hint={
+                        alloc.status === 'COMPLETED'
+                          ? `Delivered: ${alloc.deliveredQty ?? alloc.allocatedQty} ${alloc.donationUnit}`
+                          : `Drop-off: ${alloc.ngoCity || alloc.ngoAddress}`
+                      }
+                    />
+                    <DataField
+                      icon={UserCheck}
+                      label={`Volunteer (${alloc.assignmentStatus || 'UNASSIGNED'})`}
+                      value={
+                        alloc.volunteerId
+                          ? alloc.volunteerName
+                          : 'Awaiting NGO claim approval'
+                      }
+                      hint={
+                        alloc.volunteerId
+                          ? [alloc.volunteerVehicle, alloc.volunteerPhone]
+                            .filter(Boolean)
+                            .join(' · ') || 'Approved assignee'
+                          : undefined
+                      }
+                    />
+                    <DataField
+                      icon={Calendar}
+                      label="Pickup Date & Window"
+                      value={
+                        alloc.pickupDate
+                          ? `${alloc.pickupDate} · ${alloc.pickupTimeWindow}`
+                          : 'Awaiting schedule proposal'
+                      }
+                      hint={`Schedule status: ${alloc.scheduleStatus || 'NOT_SCHEDULED'}`}
+                    />
+                    <DataField
+                      icon={MapPin}
+                      label="Pickup Address"
+                      value={alloc.pickupAddress || alloc.city || '—'}
+                      hint={alloc.pickupInstructions || undefined}
+                    />
+                  </dl>
 
-                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
-                      <div className="font-winter-mono mb-1 flex items-center gap-1.5 text-[10.5px] font-bold text-slate-600 uppercase">
-                        <Calendar className="h-3.5 w-3.5 text-[#1d4ed8]" />
-                        Pickup Schedule ({alloc.scheduleStatus})
-                      </div>
-                      {alloc.pickupDate ? (
-                        <div>
-                          <p className="text-[var(--wh-ink-primary)]">
-                            <strong>{alloc.pickupDate}</strong> · {alloc.pickupTimeWindow}
-                          </p>
-                          <p className="text-[11px] text-slate-600">
-                            Address: {alloc.pickupAddress}
-                            {alloc.pickupInstructions ? ` · Notes: ${alloc.pickupInstructions}` : ''}
-                          </p>
-                        </div>
-                      ) : (
-                        <p className="text-slate-500">Awaiting proposed pickup date and time.</p>
-                      )}
-                      {alloc.delayReason && (
-                        <p className="mt-1 text-[11px] font-semibold text-amber-800">
-                          Delay note: {alloc.delayReason}
-                        </p>
-                      )}
-                      {alloc.cancelReason && (
-                        <p className="mt-1 text-[11px] font-semibold text-rose-800">
-                          Cancelled: {alloc.cancelReason}
-                        </p>
-                      )}
-                    </div>
-                  </div>
+                  {alloc.delayReason && (
+                    <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                      <strong>Delay note:</strong> {alloc.delayReason}
+                    </p>
+                  )}
+                  {alloc.cancelReason && (
+                    <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900">
+                      <strong>Cancelled:</strong> {alloc.cancelReason}
+                    </p>
+                  )}
 
-                  {/* OTP Box (visible ONLY to authenticated Donor when eligible) */}
-                  {otpEligible && (
+                  {/* Secure Donor Pickup Verification Section (Volunteer-requested OTP only) */}
+                  {awaitingOtpRequest && (
+                    <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs text-blue-950">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <Truck className="h-4 w-4 text-[#1d4ed8]" />
+                        <span>
+                          {alloc.status === 'VOLUNTEER_ARRIVED'
+                            ? 'Volunteer arrived — awaiting Pickup OTP request'
+                            : 'Waiting for volunteer to arrive'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-600">
+                        {alloc.status === 'PICKUP_SCHEDULED'
+                          ? 'Click Confirm Pickup Schedule below. The OTP will appear here once your assigned volunteer requests pickup verification in person.'
+                          : 'For security, your 6-digit Pickup OTP is generated only when the assigned volunteer requests it upon arrival.'}
+                      </p>
+                    </div>
+                  )}
+
+                  {(alloc.otpState?.requested || otpVerified) && (
                     <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 font-semibold text-indigo-950">
                           <KeyRound className="h-4 w-4 text-indigo-700" />
-                          <span>Secure Single-Use Pickup OTP</span>
+                          <span>Pickup Verification OTP</span>
                         </div>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleGenerateOtp(alloc.allocationId)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-60"
+                        <span
+                          className={`font-winter-mono rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${pickupCompleted
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : otpVerified
+                              ? 'bg-indigo-100 text-indigo-800'
+                              : otpActive
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-rose-100 text-rose-800'
+                            }`}
                         >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          {alloc.otpState?.issued || otpInfo
-                            ? 'Regenerate OTP'
-                            : 'Generate Pickup OTP'}
-                        </button>
+                          {pickupCompleted
+                            ? `Pickup Completed (${alloc.status})`
+                            : otpVerified
+                              ? 'OTP Verified — Handover Ready'
+                              : otpActive
+                                ? 'OTP Requested by Volunteer'
+                                : 'OTP Expired / Locked'}
+                        </span>
                       </div>
 
-                      {otpInfo ? (
+                      {otpActive ? (
                         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-white px-3 py-2">
                           <div>
                             <span className="font-winter-mono text-lg font-black tracking-[0.25em] text-indigo-950">
-                              {otpInfo.pickupOtp}
+                              {alloc.otpState.donorOtp}
                             </span>
                             <p className="text-[11px] text-slate-600">
-                              Expires at {new Date(otpInfo.expiresAt).toLocaleTimeString()} · Share verbally only with the arriving volunteer.
+                              Expires at {new Date(alloc.otpState.expiresAt).toLocaleTimeString()} (5 min TTL) ·{' '}
+                              {alloc.otpState.attempts}/{alloc.otpState.maxAttempts} attempts used · Share verbally only with the arriving volunteer.
                             </p>
                           </div>
                           <button
                             type="button"
-                            onClick={() => handleCopyOtp(alloc.allocationId, otpInfo.pickupOtp)}
+                            onClick={() =>
+                              handleCopyOtp(alloc.allocationId, alloc.otpState.donorOtp)
+                            }
                             className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800"
                           >
                             <Copy className="h-3 w-3" />
                             {copiedId === alloc.allocationId ? 'Copied' : 'Copy'}
                           </button>
                         </div>
+                      ) : otpVerified ? (
+                        <p className="mt-1.5 text-[11px] text-emerald-900">
+                          {pickupCompleted
+                            ? 'OTP verified and items collected by volunteer.'
+                            : `OTP verified${alloc.otpState?.verifiedAt ? ` at ${new Date(alloc.otpState.verifiedAt).toLocaleTimeString()}` : ''}. Volunteer can now confirm collection.`}
+                        </p>
                       ) : (
-                        <p className="mt-1.5 text-[11px] text-indigo-900">
-                          {alloc.otpState?.issued
-                            ? `An active OTP hash was issued (${alloc.otpState.attempts}/${alloc.otpState.maxAttempts} attempts used). Click Regenerate OTP if you refreshed or need a new code.`
-                            : 'Click Generate Pickup OTP when the volunteer is ready to collect your donation.'}
+                        <p className="mt-1.5 text-[11px] text-rose-800">
+                          Previous OTP expired or reached maximum attempts ({alloc.otpState?.attempts || 0}/
+                          {alloc.otpState?.maxAttempts || 5}). Ask the volunteer to click Request Pickup OTP again.
                         </p>
                       )}
                     </div>
@@ -403,7 +452,7 @@ export function DonorLifecyclePanel({
                           runAction(
                             alloc.allocationId,
                             () => confirmPickupSchedule(alloc.allocationId),
-                            'Pickup schedule confirmed. You can now generate a pickup OTP.',
+                            'Pickup schedule confirmed.',
                           )
                         }
                         className="wh-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-60"
@@ -485,58 +534,54 @@ export function DonorLifecyclePanel({
             })}
           </div>
         )}
-      </section>
+      </InformationCard>
 
       {/* 3. Donation Tracking Timeline */}
-      <section data-snow className="wh-glass-strong rounded-2xl p-5 sm:p-6">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)]">
-              Donation Tracking Timeline
-            </h2>
-            <p className="text-xs text-[var(--wh-ink-secondary)]">
-              Follow every verified milestone from donation submission to NGO completion.
-            </p>
-          </div>
-          {donations.length > 0 && (
-            <select
-              aria-label="Select donation to track"
-              value={activeDonationId}
-              onChange={(e) => {
-                setSelectedDonationId(e.target.value)
-              }}
-              className="rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3 py-2 text-xs font-semibold text-[var(--wh-ink-primary)]"
-            >
-              {donations.map((d) => (
-                <option key={d.donationId} value={d.donationId}>
-                  {d.title} ({d.status})
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+      <div
+        id="donation-tracking-timeline"
+        ref={timelineSectionRef}
+        className="scroll-mt-4"
+      >
+        <InformationCard className="space-y-4">
+        <SectionHeader
+          icon={Package}
+          title="Donation Tracking Timeline"
+          subtitle="Follow every verified milestone from donation submission to NGO completion."
+          action={
+            donations.length > 0 && (
+              <select
+                aria-label="Select donation to track"
+                value={activeDonationId}
+                onChange={(e) => {
+                  setSelectedDonationId(e.target.value)
+                }}
+                className="rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs font-semibold text-[var(--wh-ink-primary)]"
+              >
+                {donations.map((d) => (
+                  <option key={d.donationId} value={d.donationId}>
+                    {d.title} ({d.status})
+                  </option>
+                ))}
+              </select>
+            )
+          }
+        />
 
         {donations.length === 0 ? (
-          <p className="text-xs text-[var(--wh-ink-secondary)]">
-            Create a donation above to see its live 10-stage tracking timeline.
-          </p>
+          <EmptyState
+            icon={Package}
+            title="No donations to track"
+            description="Create a donation above to see its live 9-stage tracking timeline."
+          />
         ) : trackingLoading ? (
-          <div className="flex items-center gap-2 py-4 text-xs text-[var(--wh-ink-secondary)]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-            Loading tracking timeline...
-          </div>
+          <LoadingState message="Loading tracking timeline..." />
         ) : trackingError ? (
-          <div
-            role="alert"
-            className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
-          >
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{trackingError}</span>
-          </div>
+          <ErrorState message={trackingError} onRetry={onChanged} />
         ) : (
           <DonationTrackingTimeline tracking={activeDonationId ? tracking : null} />
         )}
-      </section>
+        </InformationCard>
+      </div>
     </div>
   )
 }

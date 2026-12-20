@@ -302,6 +302,7 @@ def create_donation(
         "quantity": qty,
         "quantityAvailable": qty,
         "quantityAllocated": 0,
+        "quantityDelivered": 0,
         "unit": cleaned["unit"],
         "condition": cleaned["condition"],
         "pickupAddress": cleaned["pickupAddress"],
@@ -375,7 +376,16 @@ def list_donor_donations(
         query_kwargs["ExclusiveStartKey"] = exclusive_start
 
     resp = tbl.query(**query_kwargs)
-    items = resp.get("Items", [])
+    items = [
+        {
+            **row,
+            "quantity": int(row.get("quantity", 0) or 0),
+            "quantityAvailable": int(row.get("quantityAvailable", 0) or 0),
+            "quantityAllocated": int(row.get("quantityAllocated", 0) or 0),
+            "quantityDelivered": int(row.get("quantityDelivered", 0) or 0),
+        }
+        for row in resp.get("Items", [])
+    ]
     out_token = _encode_cursor(resp.get("LastEvaluatedKey"))
 
     # Compute donor summary stats across their items
@@ -433,6 +443,8 @@ def get_donor_donation(
         raise DonationNotFoundError("Donation not found.")
     if item.get("donorId") != donor_id:
         raise DonationForbiddenError("You do not have permission to view this donation.")
+    item = dict(item)
+    item.setdefault("quantityDelivered", 0)
     return item
 
 

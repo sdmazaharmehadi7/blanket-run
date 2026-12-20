@@ -134,8 +134,8 @@ export function markVolunteerArrived(allocationId) {
   })
 }
 
-export function generatePickupOtp(allocationId) {
-  return authedJsonRequest(`/allocations/${encodeURIComponent(allocationId)}/otp`, {
+export function requestPickupOtp(allocationId) {
+  return authedJsonRequest(`/allocations/${encodeURIComponent(allocationId)}/otp/request`, {
     method: 'POST',
     body: JSON.stringify({}),
   })
@@ -169,10 +169,14 @@ export function markDeliveredToNgo(allocationId) {
   })
 }
 
-export function completeAllocationReceipt(allocationId) {
+export function completeAllocationReceipt(allocationId, confirmedQuantity) {
+  const payload =
+    confirmedQuantity != null && confirmedQuantity !== ''
+      ? { confirmedQuantity: Number(confirmedQuantity) }
+      : {}
   return authedJsonRequest(`/allocations/${encodeURIComponent(allocationId)}/complete`, {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify(payload),
   })
 }
 

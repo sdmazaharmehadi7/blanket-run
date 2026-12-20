@@ -145,3 +145,20 @@ def test_configurable_weights_and_filters():
     res_full = evaluate_candidate(ngo=ngo, requirement=req, donation=_don(quantityAvailable=10), weights=custom)
     res_part = evaluate_candidate(ngo=ngo, requirement=req, donation=_don(quantityAvailable=2), weights=custom)
     assert res_full["matchScore"] - res_part["matchScore"] >= 40
+
+
+def test_matching_breakdown_keys_sum_strictly_to_match_score():
+    ngo = _ngo(latitude=16.5062, longitude=80.6480, serviceRadiusKm=30)
+    req = _req(latitude=16.5062, longitude=80.6480, serviceRadiusKm=30, remainingQuantity=15)
+    don = _don(latitude=16.6100, longitude=80.6900, quantityAvailable=11)
+    res = evaluate_candidate(ngo=ngo, requirement=req, donation=don)
+    bd = res["breakdown"]
+    assert set(bd.keys()) == {"geographic", "item", "quantity", "urgency", "operational"}
+    total_factor_scores = sum(v["score"] for v in bd.values())
+    total_max_scores = sum(v["maxScore"] for v in bd.values())
+    assert total_max_scores == 100
+    assert total_factor_scores == res["matchScore"]
+    assert all(0 <= v["score"] <= v["maxScore"] for v in bd.values())
+    assert bd["geographic"]["score"] > 0
+    assert bd["item"]["score"] > 0
+    assert bd["quantity"]["score"] > 0

@@ -113,12 +113,14 @@ def test_ngo_requirements_crud_atomic_fulfillment_and_cancel_restore():
     )
     assert acc1["statusCode"] == 201
     aid = json.loads(acc1["body"])["allocation"]["allocationId"]
-    assert req_tbl.items[rid]["receivedQuantity"] == 6
-    assert req_tbl.items[rid]["remainingQuantity"] == 0
-    assert req_tbl.items[rid]["status"] == "FULFILLED"
+    # Acceptance reserves committedQuantity ONLY — fulfillment remains 0 until delivery confirmation
+    assert req_tbl.items[rid]["receivedQuantity"] == 0
+    assert req_tbl.items[rid]["remainingQuantity"] == 6
+    assert req_tbl.items[rid]["committedQuantity"] == 6
+    assert req_tbl.items[rid]["status"] == "ACTIVE"
     assert don_tbl.items[did]["quantityAvailable"] == 4
 
-    # Idempotent retry returns HTTP 200 without double decrementing
+    # Idempotent retry returns HTTP 200 without double committing
     acc1_retry = _call_alloc(
         "ngo-1",
         "POST",
@@ -129,8 +131,9 @@ def test_ngo_requirements_crud_atomic_fulfillment_and_cancel_restore():
     )
     assert acc1_retry["statusCode"] == 200
     assert don_tbl.items[did]["quantityAvailable"] == 4
+    assert req_tbl.items[rid]["committedQuantity"] == 6
 
-    # Cancelling allocation atomically restores BOTH donation quantityAvailable and requirement remainingQuantity
+    # Cancelling allocation atomically restores donation quantityAvailable and requirement committedQuantity
     can_res = _call_alloc(
         "ngo-1",
         "POST",
@@ -143,6 +146,7 @@ def test_ngo_requirements_crud_atomic_fulfillment_and_cancel_restore():
     assert don_tbl.items[did]["quantityAvailable"] == 10
     assert req_tbl.items[rid]["receivedQuantity"] == 0
     assert req_tbl.items[rid]["remainingQuantity"] == 6
+    assert req_tbl.items[rid]["committedQuantity"] == 0
     assert req_tbl.items[rid]["status"] == "ACTIVE"
 
     # Pause & close requirement
@@ -349,3 +353,157 @@ def test_ngo_matching_endpoints_and_volunteer_discovery_workload_conflicts():
     )
     assert prof_res["statusCode"] == 200
     assert json.loads(prof_res["body"])["serviceRadiusKm"] == "40"
+
+
+def _advance_to_delivered(world, did, rid, qty, vol_id="vol-1"):
+    acc = _call_alloc(
+        "ngo-1",
+        "POST",
+        f"/donations/{did}/accept",
+        world,
+        path_params={"donationId": did},
+        body={"requestedQuantity": qty, "requirementId": rid, "message": "Fulfilling winter shelter need"},
+    )
+    assert acc["statusCode"] == 201
+    aid = json.loads(acc["body"])["allocation"]["allocationId"]
+    clm = _call_alloc(vol_id, "POST", f"/volunteer/pickups/{aid}/claim", world, path_params={"allocationId": aid})
+    assert clm["statusCode"] == 201
+    cid = json.loads(clm["body"])["claim"]["claimId"]
+    assert _call_alloc("ngo-1", "POST", f"/ngo/claims/{cid}/approve", world, path_params={"claimId": cid})["statusCode"] == 200
+    assert _call_alloc("ngo-1", "POST", f"/allocations/{aid}/schedule", world, path_params={"allocationId": aid}, body={"pickupDate": "2026-12-28", "pickupTimeWindow": "10:00 AM - 12:00 PM"})["statusCode"] == 200
+    assert _call_alloc("donor-1", "POST", f"/allocations/{aid}/schedule/confirm", world, path_params={"allocationId": aid})["statusCode"] == 200
+    assert _call_alloc(vol_id, "POST", f"/allocations/{aid}/arrive", world, path_params={"allocationId": aid})["statusCode"] == 200
+    assert _call_alloc(vol_id, "POST", f"/allocations/{aid}/otp/request", world, path_params={"allocationId": aid})["statusCode"] == 200
+    otp = next(
+        a["otpState"]["donorOtp"]
+        for a in json.loads(_call_alloc("donor-1", "GET", "/allocations", world)["body"])["allocations"]
+        if a["allocationId"] == aid
+    )
+    assert _call_alloc(vol_id, "POST", f"/allocations/{aid}/otp/verify", world, path_params={"allocationId": aid}, body={"otp": otp})["statusCode"] == 200
+    assert _call_alloc(vol_id, "POST", f"/allocations/{aid}/collect", world, path_params={"allocationId": aid})["statusCode"] == 200
+    assert _call_alloc(vol_id, "POST", f"/allocations/{aid}/in-transit", world, path_params={"allocationId": aid})["statusCode"] == 200
+    assert _call_alloc(vol_id, "POST", f"/allocations/{aid}/deliver", world, path_params={"allocationId": aid})["statusCode"] == 200
+    return aid
+
+
+def test_requirement_fulfillment_strict_lifecycle_partial_and_duplication_guards():
+    world = _setup_world()
+    users, don_tbl, alloc_tbl, req_tbl, _, _, _, _ = world
+
+    don_res = donations.lambda_handler(
+        _ev(
+            "donor-1",
+            "POST",
+            "/donations",
+            body={
+                "category": "Jackets",
+                "title": "20 Winter Jackets",
+                "description": "Heavy insulated jackets",
+                "quantity": 20,
+                "unit": "pieces",
+                "condition": "New",
+                "pickupAddress": "15 Harbour Rd",
+                "city": "Sydney",
+                "pickupAvailability": "Weekdays",
+            },
+        ),
+        None,
+        donations_table=don_tbl,
+        users_table=users,
+    )
+    assert don_res["statusCode"] == 201
+    did20 = json.loads(don_res["body"])["donationId"]
+
+    req_res = ngo_requirements.lambda_handler(
+        _ev(
+            "ngo-1",
+            "POST",
+            "/ngo/requirements",
+            body={
+                "category": "Jackets",
+                "itemName": "Heavy winter jackets",
+                "requiredQuantity": 20,
+                "minCondition": "New",
+                "urgency": "CRITICAL",
+                "city": "Sydney",
+            },
+        ),
+        None,
+        requirements_table=req_tbl,
+        users_table=users,
+    )
+    rid = json.loads(req_res["body"])["requirement"]["requirementId"]
+
+    # Step 1-4: Accept 1 -> Volunteer claims -> OTP -> Collect -> Deliver -> requirement STILL at 0/20 (0%)
+    aid1 = _advance_to_delivered(world, did20, rid, qty=1, vol_id="vol-1")
+    reqs_mid = json.loads(
+        ngo_requirements.lambda_handler(_ev("ngo-1", "GET", "/ngo/requirements"), None, requirements_table=req_tbl, users_table=users)["body"]
+    )["requirements"]
+    assert reqs_mid[0]["fulfilledQuantity"] == 0
+    assert reqs_mid[0]["receivedQuantity"] == 0
+    assert reqs_mid[0]["remainingQuantity"] == 20
+    assert reqs_mid[0]["committedQuantity"] == 1
+    assert reqs_mid[0]["fulfillmentPercentage"] == 0.0
+    assert don_tbl.items[did20]["quantity"] == 20
+    assert don_tbl.items[did20]["quantityAvailable"] == 19
+    assert don_tbl.items[did20]["quantityAllocated"] == 1
+    assert don_tbl.items[did20]["quantityDelivered"] == 0
+
+    # Complete delivery -> Requirement becomes 1/20 (5.0%, 19 remaining); donation keeps 19 available & 1 delivered
+    comp1 = _call_alloc("ngo-1", "POST", f"/allocations/{aid1}/complete", world, path_params={"allocationId": aid1})
+    assert comp1["statusCode"] == 200
+    a1_out = json.loads(comp1["body"])["allocation"]
+    assert a1_out["originalDonationQty"] == 20
+    assert a1_out["allocatedQty"] == 1
+    assert a1_out["collectedQty"] == 1
+    assert a1_out["deliveredQty"] == 1
+
+    reqs_after1 = json.loads(
+        ngo_requirements.lambda_handler(_ev("ngo-1", "GET", "/ngo/requirements"), None, requirements_table=req_tbl, users_table=users)["body"]
+    )["requirements"]
+    assert reqs_after1[0]["fulfilledQuantity"] == 1
+    assert reqs_after1[0]["receivedQuantity"] == 1
+    assert reqs_after1[0]["remainingQuantity"] == 19
+    assert reqs_after1[0]["committedQuantity"] == 0
+    assert reqs_after1[0]["fulfillmentPercentage"] == 5.0
+    assert reqs_after1[0]["status"] == "ACTIVE"
+    assert don_tbl.items[did20]["quantityDelivered"] == 1
+    assert don_tbl.items[did20]["quantityAvailable"] == 19
+
+    # Duplicate completion blocked (409) without double-counting
+    assert _call_alloc("ngo-1", "POST", f"/allocations/{aid1}/complete", world, path_params={"allocationId": aid1})["statusCode"] == 409
+    assert req_tbl.items[rid]["receivedQuantity"] == 1
+
+    # Partial confirmed receipt: NGO accepts 10, volunteer delivers, NGO confirms 7 -> increments by 7 ONLY (total 8/20, 40%)
+    aid2 = _advance_to_delivered(world, did20, rid, qty=10, vol_id="vol-1")
+    comp2 = _call_alloc(
+        "ngo-1",
+        "POST",
+        f"/allocations/{aid2}/complete",
+        world,
+        path_params={"allocationId": aid2},
+        body={"confirmedQuantity": 7},
+    )
+    assert comp2["statusCode"] == 200
+    a2_out = json.loads(comp2["body"])["allocation"]
+    assert a2_out["allocatedQty"] == 10
+    assert a2_out["deliveredQty"] == 7
+    assert a2_out["shortfallQty"] == 3
+    assert req_tbl.items[rid]["receivedQuantity"] == 8
+    assert req_tbl.items[rid]["remainingQuantity"] == 12
+    assert don_tbl.items[did20]["quantityDelivered"] == 8
+
+    # Reducing requirement target below fulfilled (8 -> 5) preserves 8 fulfilled, remaining=0, status=FULFILLED
+    upd = ngo_requirements.lambda_handler(
+        _ev("ngo-1", "PATCH", f"/ngo/requirements/{rid}", path_params={"requirementId": rid}, body={"requiredQuantity": 5}),
+        None,
+        requirements_table=req_tbl,
+        users_table=users,
+    )
+    assert upd["statusCode"] == 200
+    upd_req = json.loads(upd["body"])["requirement"]
+    assert upd_req["fulfilledQuantity"] == 8
+    assert upd_req["remainingQuantity"] == 0
+    assert upd_req["excessQuantity"] == 3
+    assert upd_req["fulfillmentPercentage"] == 100.0
+    assert upd_req["status"] == "FULFILLED"

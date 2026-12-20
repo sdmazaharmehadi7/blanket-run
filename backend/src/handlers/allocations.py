@@ -14,7 +14,6 @@ from services.allocations_repo import (
     confirm_donor_handover,
     confirm_pickup_schedule,
     discover_available_donations,
-    generate_pickup_otp,
     get_donation_tracking,
     get_ngo_match_for_donation,
     get_ngo_matches,
@@ -35,6 +34,7 @@ from services.allocations_repo import (
     reject_volunteer_cancellation,
     release_volunteer_assignment,
     report_pickup_delay,
+    request_pickup_otp,
     request_volunteer_cancellation,
     resolve_excess_intervention,
     schedule_pickup,
@@ -542,14 +542,15 @@ def lambda_handler(
             )
             return json_response(200, {"allocation": updated})
 
-        if path.endswith("/otp"):
-            otp_result = generate_pickup_otp(
-                donor_id=caller_id,
+        if path.endswith("/otp/request") or path.endswith("/otp"):
+            updated = request_pickup_otp(
+                volunteer_id=caller_id,
                 allocation_id=allocation_id,
                 allocations_table=allocations_table,
                 users_table=users_table,
+                notifications_table=notifications_table,
             )
-            return json_response(200, otp_result)
+            return json_response(200, {"allocation": updated})
 
         if path.endswith("/confirm-handover"):
             updated = confirm_donor_handover(
@@ -592,13 +593,19 @@ def lambda_handler(
             return json_response(200, {"allocation": updated})
 
         if path.endswith("/complete"):
+            body = {}
+            if event.get("body"):
+                body = parse_json_body(event)
             updated = complete_allocation_receipt(
                 ngo_id=caller_id,
                 allocation_id=allocation_id,
+                confirmed_quantity=body.get("confirmedQuantity"),
                 donations_table=donations_table,
                 allocations_table=allocations_table,
+                requirements_table=requirements_table,
                 users_table=users_table,
                 notifications_table=notifications_table,
+                ddb_client=ddb_client,
             )
             return json_response(200, {"allocation": updated})
 

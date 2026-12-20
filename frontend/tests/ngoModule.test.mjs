@@ -138,3 +138,59 @@ test('Volunteer Claims Management UI removes arbitrary non-claim assignment and 
   assert.equal(ngoAcceptedSrc.includes('Approve Cancellation &amp; Reopen Claims'), true)
   assert.equal(ngoAcceptedSrc.includes('Record Excess Decision'), true)
 })
+
+test('Quantity presentation, matching breakdown, and requirement fulfillment consistency across portals', () => {
+  const matchesSrc = readFileSync(
+    new URL('../src/components/ngo/NgoMatchesPanel.jsx', import.meta.url),
+    'utf8',
+  )
+  const reqPanelSrc = readFileSync(
+    new URL('../src/components/ngo/NgoRequirementsPanel.jsx', import.meta.url),
+    'utf8',
+  )
+  const ngoAcceptedSrc = readFileSync(
+    new URL('../src/components/ngo/NgoAcceptedDonationsPanel.jsx', import.meta.url),
+    'utf8',
+  )
+  const acceptModalSrc = readFileSync(
+    new URL('../src/components/ngo/AcceptDonationModal.jsx', import.meta.url),
+    'utf8',
+  )
+  const timelineSrc = readFileSync(
+    new URL('../src/components/donations/DonationTrackingTimeline.jsx', import.meta.url),
+    'utf8',
+  )
+  const donorDashSrc = readFileSync(
+    new URL('../src/pages/dashboards/DonorDashboard.jsx', import.meta.url),
+    'utf8',
+  )
+  const myDonationsSrc = readFileSync(
+    new URL('../src/pages/donor/MyDonationsPage.jsx', import.meta.url),
+    'utf8',
+  )
+  const volDashSrc = readFileSync(
+    new URL('../src/pages/dashboards/VolunteerDashboard.jsx', import.meta.url),
+    'utf8',
+  )
+
+  // Match score breakdown unwraps backend m.breakdown.{factor}.score cleanly
+  assert.equal(matchesSrc.includes('m.breakdown || {}'), true)
+  assert.equal(matchesSrc.includes('entry.score'), true)
+  assert.equal(matchesSrc.includes('entry.maxScore'), true)
+
+  // Requirements UI reads fulfilledQuantity / fulfillmentPercentage cleanly
+  assert.equal(reqPanelSrc.includes('fulfilledQuantity'), true)
+  assert.equal(reqPanelSrc.includes('fulfillmentPercentage'), true)
+  assert.equal(reqPanelSrc.includes('committedQuantity'), true)
+
+  // Accept modal auto-links single unambiguous category requirement
+  assert.equal(acceptModalSrc.includes('matchingReqs'), true)
+
+  // Contextual quantities distinguished across Donor, NGO, and Volunteer portals
+  assert.equal(donorDashSrc.includes('quantityDelivered'), true)
+  assert.equal(myDonationsSrc.includes('quantityDelivered'), true)
+  assert.equal(timelineSrc.includes('quantityDelivered'), true)
+  assert.equal(ngoAcceptedSrc.includes('deliveredQty'), true)
+  assert.equal(ngoAcceptedSrc.includes('confirmedQtyById'), true)
+  assert.equal(volDashSrc.includes('deliveredQty'), true)
+})

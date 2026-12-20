@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
   Bell,
   CheckCheck,
   CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Compass,
   HandHeart,
   History,
   Loader2,
@@ -16,10 +20,20 @@ import {
   X,
 } from 'lucide-react'
 import {
+  FeedbackBanner,
+  FilterField,
+  InformationCard,
+  LoadingState,
+  MetricStatCard,
+  SectionHeader,
+  StatusBadge,
+} from '../../components/ui/UiPrimitives'
+import {
   markDeliveredToNgo,
   markItemsCollected,
   markVolunteerArrived,
   reportPickupDelay,
+  requestPickupOtp,
   verifyPickupOtp,
 } from '../../api/allocationsApi'
 import {
@@ -44,6 +58,14 @@ import {
   withdrawVolunteerClaim,
 } from '../../api/volunteerApi'
 import { useAuth } from '../../auth/useAuth'
+import { CACHE_POLICIES, queryKeys } from '../../query/queryClient'
+import {
+  invalidateAfterVolunteerAvailabilityChange,
+  invalidateAfterVolunteerClaimChange,
+  invalidateAfterVolunteerDeliveryAction,
+  invalidateNotificationsCache,
+} from '../../query/cacheInvalidation'
+import { useAuthCacheScope } from '../../query/useQueryScope'
 import { DashboardShell } from '../../components/dashboard/DashboardShell'
 import { VolunteerAssignmentsPanel } from '../../components/volunteer/VolunteerAssignmentsPanel'
 import { VolunteerAvailablePickupsPanel } from '../../components/volunteer/VolunteerAvailablePickupsPanel'
@@ -101,22 +123,13 @@ const SECTION_META = {
   },
 }
 
-function summarizeErrors(results) {
-  const names = [
-    'GET /volunteer/dashboard',
-    'GET /volunteer/pickups',
-    'GET /volunteer/assignments',
-    'GET /volunteer/collection-points',
-    'GET /volunteer/shelter-needs',
-    'GET /volunteer/history',
-    'GET /notifications',
-    'GET /volunteer/claims',
-  ]
+function summarizeQueryErrors(entries) {
   const errs = []
-  results.forEach((res, idx) => {
-    if (res.status === 'rejected') {
-      const code = res.reason?.status ? `HTTP ${res.reason.status}` : res.reason?.message || 'Error'
-      errs.push(`${names[idx]} (${code})`)
+  entries.forEach(({ label, query }) => {
+    if (query.isError) {
+      const reason = query.error
+      const code = reason?.status ? `HTTP ${reason.status}` : reason?.message || 'Error'
+      errs.push(`${label} (${code})`)
     }
   })
   return errs
@@ -124,19 +137,11 @@ function summarizeErrors(results) {
 
 export function VolunteerDashboard({ section = 'overview' }) {
   const { profile, refreshProfile } = useAuth()
+  const { userId, enabled } = useAuthCacheScope()
+  const queryClient = useQueryClient()
   const navigate = useNavigate()
 
-  const [dashboard, setDashboard] = useState(null)
-  const [pickups, setPickups] = useState([])
-  const [volunteerSummary, setVolunteerSummary] = useState(null)
-  const [assignments, setAssignments] = useState([])
-  const [claims, setClaims] = useState([])
   const [claimsStatusFilter, setClaimsStatusFilter] = useState('ALL')
-  const [collectionPoints, setCollectionPoints] = useState([])
-  const [shelterNeeds, setShelterNeeds] = useState([])
-  const [history, setHistory] = useState([])
-  const [notifications, setNotifications] = useState([])
-  const [unreadCount, setUnreadCount] = useState(0)
 
   const [pickupFilters, setPickupFilters] = useState({
     city: '',
@@ -146,8 +151,18 @@ export function VolunteerDashboard({ section = 'overview' }) {
     transport: '',
     availability: '',
   })
+  const [appliedPickupFilters, setAppliedPickupFilters] = useState({
+    city: '',
+    maxDistanceKm: '',
+    category: '',
+    pickupDate: '',
+    transport: '',
+    availability: '',
+  })
   const [cpFilters, setCpFilters] = useState({ city: '', category: '' })
+  const [appliedCpFilters, setAppliedCpFilters] = useState({ city: '', category: '' })
   const [needsFilters, setNeedsFilters] = useState({ city: '', category: '' })
+  const [appliedNeedsFilters, setAppliedNeedsFilters] = useState({ city: '', category: '' })
 
   const [availForm, setAvailForm] = useState(() => ({
     volunteerAvailabilityStatus: profile?.volunteerAvailabilityStatus || 'AVAILABLE',
@@ -158,79 +173,125 @@ export function VolunteerDashboard({ section = 'overview' }) {
     skills: profile?.skills || '',
   }))
 
-  const [loading, setLoading] = useState(true)
-  const [pickupsLoading, setPickupsLoading] = useState(false)
   const [busyId, setBusyId] = useState('')
   const [feedback, setFeedback] = useState(null)
-  const [apiErrors, setApiErrors] = useState([])
   const [detailModal, setDetailModal] = useState(null)
 
   // Stable per-allocation idempotency keys across retries until completed or 409 lost
   const claimKeysRef = useRef({})
 
-  const applySettled = useCallback((results) => {
-    const [dRes, pRes, aRes, cpRes, snRes, hRes, nRes, cRes] = results
-    if (dRes.status === 'fulfilled') setDashboard(dRes.value)
-    if (pRes.status === 'fulfilled') {
-      setPickups(pRes.value.pickups || [])
-      setVolunteerSummary(pRes.value.volunteerSummary || null)
-    }
-    if (aRes.status === 'fulfilled') setAssignments(aRes.value.allocations || [])
-    if (cpRes.status === 'fulfilled') setCollectionPoints(cpRes.value.collectionPoints || [])
-    if (snRes.status === 'fulfilled') setShelterNeeds(snRes.value.shelterNeeds || [])
-    if (hRes.status === 'fulfilled') setHistory(hRes.value.history || [])
-    if (nRes.status === 'fulfilled') {
-      setNotifications(nRes.value.notifications || [])
-      setUnreadCount(Number(nRes.value.unreadCount || 0))
-    }
-    if (cRes?.status === 'fulfilled') setClaims(cRes.value.claims || [])
-    setApiErrors(summarizeErrors(results))
-  }, [])
+  const dashboardQuery = useQuery({
+    queryKey: queryKeys.volDashboard(userId),
+    queryFn: () => fetchVolunteerDashboard(),
+    enabled: enabled && section === 'overview',
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
 
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    const results = await Promise.allSettled([
-      fetchVolunteerDashboard(),
-      fetchAvailablePickups(pickupFilters),
-      fetchVolunteerAssignments(),
-      fetchCollectionPoints(cpFilters),
-      fetchShelterNeeds(needsFilters),
-      fetchVolunteerHistory(),
-      fetchNotifications({ limit: 30 }),
-      fetchVolunteerClaims({}),
-    ])
-    applySettled(results)
-    setLoading(false)
-  }, [applySettled, cpFilters, needsFilters, pickupFilters])
+  const pickupsQuery = useQuery({
+    queryKey: queryKeys.volPickups(userId, appliedPickupFilters),
+    queryFn: () => fetchAvailablePickups(appliedPickupFilters),
+    enabled: enabled && (section === 'overview' || section === 'pickups'),
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+    placeholderData: (prev) => prev,
+  })
 
-  useEffect(() => {
-    let active = true
-    Promise.allSettled([
-      fetchVolunteerDashboard(),
-      fetchAvailablePickups({}),
-      fetchVolunteerAssignments(),
-      fetchCollectionPoints({}),
-      fetchShelterNeeds({}),
-      fetchVolunteerHistory(),
-      fetchNotifications({ limit: 30 }),
-      fetchVolunteerClaims({}),
-    ]).then((results) => {
-      if (!active) return
-      applySettled(results)
-      setLoading(false)
-    })
-    return () => {
-      active = false
+  const assignmentsQuery = useQuery({
+    queryKey: queryKeys.volAssignments(userId),
+    queryFn: () => fetchVolunteerAssignments(),
+    enabled: enabled && (section === 'overview' || section === 'assignments' || section === 'delivery'),
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
+
+  const claimsQuery = useQuery({
+    queryKey: queryKeys.volClaims(userId),
+    queryFn: () => fetchVolunteerClaims({}),
+    enabled: enabled && (section === 'overview' || section === 'claims'),
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
+
+  const cpQuery = useQuery({
+    queryKey: queryKeys.volCollectionPoints(userId, appliedCpFilters),
+    queryFn: () => fetchCollectionPoints(appliedCpFilters),
+    enabled: enabled && section === 'collection-points',
+    staleTime: CACHE_POLICIES.MEDIUM,
+    placeholderData: (prev) => prev,
+  })
+
+  const needsQuery = useQuery({
+    queryKey: queryKeys.volShelterNeeds(userId, appliedNeedsFilters),
+    queryFn: () => fetchShelterNeeds(appliedNeedsFilters),
+    enabled: enabled && section === 'shelter-needs',
+    staleTime: CACHE_POLICIES.MEDIUM,
+    placeholderData: (prev) => prev,
+  })
+
+  const historyQuery = useQuery({
+    queryKey: queryKeys.volHistory(userId),
+    queryFn: () => fetchVolunteerHistory(),
+    enabled: enabled && (section === 'overview' || section === 'history'),
+    staleTime: CACHE_POLICIES.STABLE,
+  })
+
+  const notificationsQuery = useQuery({
+    queryKey: queryKeys.notifications(userId, 'VOLUNTEER', 30),
+    queryFn: () => fetchNotifications({ limit: 30 }),
+    enabled: enabled && (section === 'overview' || section === 'notifications'),
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
+
+  const dashboard = dashboardQuery.data || null
+  const pickups = pickupsQuery.data?.pickups || []
+  const volunteerSummary = pickupsQuery.data?.volunteerSummary || null
+  const assignments = assignmentsQuery.data?.allocations || []
+  const claims = claimsQuery.data?.claims || []
+  const collectionPoints = cpQuery.data?.collectionPoints || []
+  const shelterNeeds = needsQuery.data?.shelterNeeds || []
+  const history = historyQuery.data?.history || []
+  const notifications = notificationsQuery.data?.notifications || []
+  const unreadCount = Number(notificationsQuery.data?.unreadCount || 0)
+
+  const apiErrors = summarizeQueryErrors([
+    { label: 'GET /volunteer/dashboard', query: dashboardQuery },
+    { label: 'GET /volunteer/pickups', query: pickupsQuery },
+    { label: 'GET /volunteer/assignments', query: assignmentsQuery },
+    { label: 'GET /volunteer/collection-points', query: cpQuery },
+    { label: 'GET /volunteer/shelter-needs', query: needsQuery },
+    { label: 'GET /volunteer/history', query: historyQuery },
+    { label: 'GET /notifications', query: notificationsQuery },
+    { label: 'GET /volunteer/claims', query: claimsQuery },
+  ])
+
+  const loading =
+    section === 'overview'
+      ? (dashboardQuery.isPending && !dashboardQuery.data) ||
+        (pickupsQuery.isPending && !pickupsQuery.data)
+      : section === 'pickups'
+        ? pickupsQuery.isPending && !pickupsQuery.data
+        : section === 'assignments' || section === 'delivery'
+          ? assignmentsQuery.isPending && !assignmentsQuery.data
+          : false
+
+  const pickupsLoading = (pickupsQuery.isPending && !pickupsQuery.data) || pickupsQuery.isFetching
+
+  const invalidateAfterMutation = async (invalidationKind = 'delivery') => {
+    if (invalidationKind === 'claim') {
+      await invalidateAfterVolunteerClaimChange(queryClient, userId)
+    } else if (invalidationKind === 'availability') {
+      await invalidateAfterVolunteerAvailabilityChange(queryClient, userId)
+    } else if (invalidationKind === 'notifications') {
+      await invalidateNotificationsCache(queryClient, userId, 'VOLUNTEER')
+    } else {
+      await invalidateAfterVolunteerDeliveryAction(queryClient, userId)
     }
-  }, [applySettled])
+  }
 
-  const runAction = async (id, fn, okText) => {
+  const runAction = async (id, fn, okText, invalidationKind = 'delivery') => {
     setBusyId(id)
     setFeedback(null)
     try {
       await fn()
       setFeedback({ type: 'success', text: okText })
-      await loadAll()
+      await invalidateAfterMutation(invalidationKind)
       return true
     } catch (err) {
       setFeedback({ type: 'error', text: err?.message || 'Unable to complete action.' })
@@ -257,7 +318,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
         type: 'success',
         text: `Pickup claim submitted (${res.claim?.status || 'PENDING'}). Donor pickup address unlocks once the NGO approves your claim.`,
       })
-      await loadAll()
+      await invalidateAfterVolunteerClaimChange(queryClient, userId)
       navigate('/volunteer/claims')
     } catch (err) {
       if (err?.status === 409 || err?.code === 'DUPLICATE_CLAIM' || err?.code === 'TASK_ALREADY_CLAIMED') {
@@ -268,7 +329,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
             err?.message ||
             'Claim could not be submitted (already claimed or unavailable). Available pickups have been refreshed.',
         })
-        await loadAll()
+        await invalidateAfterVolunteerClaimChange(queryClient, userId)
       } else if (err?.code === 'NETWORK_OR_CORS_ERROR') {
         const check = await fetchVolunteerClaims({}).catch(() => null)
         const alreadyMine = (check?.claims || []).some(
@@ -280,7 +341,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
             type: 'success',
             text: 'Network response was delayed, but your pickup claim was recorded.',
           })
-          await loadAll()
+          await invalidateAfterVolunteerClaimChange(queryClient, userId)
           navigate('/volunteer/claims')
         } else {
           setFeedback({
@@ -296,17 +357,8 @@ export function VolunteerDashboard({ section = 'overview' }) {
     }
   }
 
-  const handleApplyPickupFilters = async (nextFilters) => {
-    setPickupsLoading(true)
-    try {
-      const res = await fetchAvailablePickups(nextFilters)
-      setPickups(res.pickups || [])
-      setVolunteerSummary(res.volunteerSummary || null)
-    } catch (err) {
-      setFeedback({ type: 'error', text: err?.message || 'Unable to filter pickups.' })
-    } finally {
-      setPickupsLoading(false)
-    }
+  const handleApplyPickupFilters = (nextFilters) => {
+    setAppliedPickupFilters({ ...nextFilters })
   }
 
   const handleInspectDetail = async (allocationId) => {
@@ -340,6 +392,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
         if (refreshProfile) await refreshProfile()
       },
       'Volunteer availability and capabilities updated.',
+      'availability',
     )
     return ok
   }
@@ -382,85 +435,82 @@ export function VolunteerDashboard({ section = 'overview' }) {
       )}
 
       {feedback && (
-        <div
-          role="status"
-          className={`mb-5 flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium ${
-            feedback.type === 'error'
-              ? 'border-rose-200 bg-rose-50 text-rose-800'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-          }`}
-        >
-          {feedback.type === 'error' ? (
-            <AlertCircle className="h-4 w-4 shrink-0" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
+        <div className="mb-5">
+          <FeedbackBanner feedback={feedback} />
         </div>
       )}
 
       {/* 1. OVERVIEW */}
       {section === 'overview' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-            <div data-snow className="wh-glass-card rounded-2xl p-4">
-              <div className="font-winter-mono text-[10px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Available Nearby
-              </div>
-              <div className="font-winter-display mt-1 text-2xl font-black text-[#1d4ed8]">
-                {metrics.availableNearbyCount}
-              </div>
-              <div className="mt-1 text-xs text-[var(--wh-ink-secondary)]">Open pickups</div>
-            </div>
-            <div data-snow className="wh-glass-card rounded-2xl p-4">
-              <div className="font-winter-mono text-[10px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Active Assignments
-              </div>
-              <div className="font-winter-display mt-1 text-2xl font-black text-[var(--wh-ink-primary)]">
-                {metrics.activeAssignmentsCount}/{metrics.maxAssignments || 3}
-              </div>
-              <div className="mt-1 text-xs text-[var(--wh-ink-secondary)]">Current tasks</div>
-            </div>
-            <div data-snow className="wh-glass-card rounded-2xl p-4">
-              <div className="font-winter-mono text-[10px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Pending Collections
-              </div>
-              <div className="font-winter-display mt-1 text-2xl font-black text-amber-700">
-                {metrics.pendingCollectionsCount}
-              </div>
-              <div className="mt-1 text-xs text-[var(--wh-ink-secondary)]">Awaiting pickup</div>
-            </div>
-            <div data-snow className="wh-glass-card rounded-2xl p-4">
-              <div className="font-winter-mono text-[10px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Deliveries Completed
-              </div>
-              <div className="font-winter-display mt-1 text-2xl font-black text-emerald-700">
-                {metrics.deliveriesCompletedCount}
-              </div>
-              <div className="mt-1 text-xs text-[var(--wh-ink-secondary)]">Verified drop-offs</div>
-            </div>
-            <div data-snow className="wh-glass-card col-span-2 rounded-2xl p-4 lg:col-span-1">
-              <div className="font-winter-mono text-[10px] font-semibold uppercase text-[var(--wh-ink-muted)]">
-                Availability
-              </div>
-              <div className="mt-1.5 flex items-center justify-between gap-2">
-                <span
-                  className={`font-winter-mono rounded-full px-2.5 py-0.5 text-[10.5px] font-bold uppercase ${
-                    metrics.availabilityStatus === 'UNAVAILABLE'
-                      ? 'bg-rose-100 text-rose-800'
-                      : 'bg-emerald-100 text-emerald-800'
-                  }`}
-                >
-                  {metrics.availabilityStatus}
+          {/* Separated Volunteer Pipeline Counts */}
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+            <MetricStatCard
+              label="Available Tasks"
+              value={metrics.availableNearbyCount}
+              helper="Open pickups nearby"
+              icon={Compass}
+              valueClassName="text-[#1d4ed8]"
+              loading={loading}
+            />
+            <MetricStatCard
+              label="Pending Claims"
+              value={claims.filter((c) => c.status === 'PENDING').length}
+              helper="Awaiting NGO decision"
+              icon={Clock}
+              valueClassName="text-amber-700"
+              loading={loading}
+            />
+            <MetricStatCard
+              label="Approved Tasks"
+              value={metrics.activeAssignmentsCount}
+              helper={`Max ${metrics.maxAssignments || 3} concurrent`}
+              icon={ClipboardCheck}
+              loading={loading}
+            />
+            <MetricStatCard
+              label="Active Pickups"
+              value={metrics.pendingCollectionsCount}
+              helper="In collection / transit"
+              icon={Truck}
+              valueClassName="text-indigo-700"
+              loading={loading}
+            />
+            <MetricStatCard
+              label="Completed"
+              value={metrics.deliveriesCompletedCount}
+              helper="Verified drop-offs"
+              icon={CheckCircle2}
+              valueClassName="text-emerald-700"
+              loading={loading}
+            />
+            <MetricStatCard
+              label="Reassigned / Cancelled"
+              value={
+                claims.filter((c) =>
+                  ['REJECTED', 'NOT_SELECTED', 'WITHDRAWN'].includes(c.status),
+                ).length +
+                assignments.filter(
+                  (a) =>
+                    a.status === 'CANCELLED' ||
+                    a.assignmentStatus === 'REASSIGNMENT_REQUIRED',
+                ).length
+              }
+              helper={
+                <span className="flex items-center justify-between gap-2 pt-0.5">
+                  <StatusBadge status={metrics.availabilityStatus} />
+                  <Link
+                    to="/volunteer/profile"
+                    className="font-semibold text-[#1d4ed8] hover:underline"
+                  >
+                    Edit
+                  </Link>
                 </span>
-                <Link
-                  to="/volunteer/profile"
-                  className="text-[11px] font-semibold text-[#1d4ed8] hover:underline"
-                >
-                  Change
-                </Link>
-              </div>
-            </div>
+              }
+              icon={History}
+              valueClassName="text-slate-600"
+              loading={loading}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -477,7 +527,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
                 </Link>
               </div>
               {loading ? (
-                <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
+                <LoadingState message="Loading nearby pickups..." />
               ) : (dashboard?.nearbyPickups || pickups).length === 0 ? (
                 <p className="text-xs text-[var(--wh-ink-secondary)]">
                   No unassigned pickups right now. Check Shelter Needs or refresh shortly.
@@ -603,7 +653,12 @@ export function VolunteerDashboard({ section = 'overview' }) {
               No claims match this filter yet. Visit Available Pickup Tasks to submit a claim.
             </p>
           ) : (
-            <div className="space-y-3">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Volunteer pickup claims list"
+              className="wh-scrollable-list wh-thin-scrollbar space-y-3"
+            >
               {claims
                 .filter((c) => claimsStatusFilter === 'ALL' || c.status === claimsStatusFilter)
                 .map((c) => (
@@ -640,6 +695,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
                               `withdraw-${c.claimId}`,
                               () => withdrawVolunteerClaim(c.claimId),
                               'Pickup claim withdrawn cleanly.',
+                              'claim',
                             )
                           }
                           className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
@@ -691,11 +747,18 @@ export function VolunteerDashboard({ section = 'overview' }) {
             onMarkArrived={(id) =>
               runAction(id, () => markVolunteerArrived(id), 'Donor and NGO notified of arrival.')
             }
+            onRequestOtp={(id) =>
+              runAction(
+                id,
+                () => requestPickupOtp(id),
+                'Pickup OTP requested and disclosed securely to the donor.',
+              )
+            }
             onVerifyOtp={(id, code) =>
               runAction(
                 id,
                 () => verifyPickupOtp(id, code),
-                'OTP verified! Waiting for donor handover confirmation.',
+                'OTP verified! You can now confirm collection.',
               )
             }
             onMarkCollected={(id) =>
@@ -744,7 +807,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
             <form
               onSubmit={(e) => {
                 e.preventDefault()
-                loadAll()
+                setAppliedCpFilters({ ...cpFilters })
               }}
               className="flex flex-wrap gap-2"
             >
@@ -770,7 +833,12 @@ export function VolunteerDashboard({ section = 'overview' }) {
               No active collection areas matching your filter.
             </p>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Collection points list"
+              className="wh-scrollable-list wh-thin-scrollbar grid grid-cols-1 gap-4 md:grid-cols-2"
+            >
               {collectionPoints.map((cp) => (
                 <div
                   key={cp.collectionPointId}
@@ -831,7 +899,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
             <form
               onSubmit={(e) => {
                 e.preventDefault()
-                loadAll()
+                setAppliedNeedsFilters({ ...needsFilters })
               }}
               className="flex flex-wrap gap-2"
             >
@@ -856,7 +924,12 @@ export function VolunteerDashboard({ section = 'overview' }) {
               No active shelter requirements match this filter.
             </p>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Active shelter needs list"
+              className="wh-scrollable-list wh-thin-scrollbar grid grid-cols-1 gap-4 md:grid-cols-2"
+            >
               {shelterNeeds.map((n) => (
                 <div
                   key={n.requirementId}
@@ -908,7 +981,12 @@ export function VolunteerDashboard({ section = 'overview' }) {
               Completed and delivered volunteer pickups will appear here.
             </p>
           ) : (
-            <div className="space-y-3">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Volunteer delivery history list"
+              className="wh-scrollable-list wh-thin-scrollbar space-y-3"
+            >
               {history.map((h) => (
                 <div
                   key={h.allocationId}
@@ -916,7 +994,11 @@ export function VolunteerDashboard({ section = 'overview' }) {
                 >
                   <div>
                     <div className="font-bold text-[var(--wh-ink-primary)]">
-                      {h.donationTitle} ({h.allocatedQty} {h.donationUnit})
+                      {h.donationTitle} — Delivered {h.deliveredQty || h.allocatedQty || h.requestedQty}{' '}
+                      {h.donationUnit}
+                      {Number(h.allocatedQty || 0) > Number(h.deliveredQty || h.allocatedQty || 0)
+                        ? ` (of ${h.allocatedQty} assigned)`
+                        : ''}
                     </div>
                     <p className="text-[var(--wh-ink-secondary)]">
                       Delivered to {h.ngoName} ({h.ngoCity || h.city})
@@ -947,7 +1029,12 @@ export function VolunteerDashboard({ section = 'overview' }) {
               <button
                 type="button"
                 onClick={() =>
-                  runAction('notif-all', () => markAllNotificationsRead(), 'All alerts marked read.')
+                  runAction(
+                    'notif-all',
+                    () => markAllNotificationsRead(),
+                    'All alerts marked read.',
+                    'notifications',
+                  )
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-1.5 text-xs font-semibold text-[#1d4ed8]"
               >
@@ -961,7 +1048,12 @@ export function VolunteerDashboard({ section = 'overview' }) {
               No notifications yet.
             </p>
           ) : (
-            <div className="space-y-2.5">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Volunteer notifications list"
+              className="wh-scrollable-list wh-thin-scrollbar space-y-2.5"
+            >
               {notifications.map((n) => (
                 <div
                   key={n.notificationId}
@@ -981,6 +1073,7 @@ export function VolunteerDashboard({ section = 'overview' }) {
                           n.notificationId,
                           () => markNotificationRead(n.notificationId),
                           'Notification marked read.',
+                          'notifications',
                         )
                       }
                       className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1d4ed8]"
@@ -997,125 +1090,147 @@ export function VolunteerDashboard({ section = 'overview' }) {
 
       {/* 8. VOLUNTEER PROFILE & AVAILABILITY */}
       {section === 'profile' && (
-        <section data-snow className="wh-glass-strong rounded-2xl p-5 sm:p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)]">
-                Volunteer Dispatch Availability &amp; Transport
-              </h2>
+        <InformationCard className="space-y-6">
+          <SectionHeader
+            icon={Truck}
+            title="Volunteer Dispatch Availability & Transport"
+            subtitle="Configure your live dispatch readiness, vehicle specs, carrying limits, and weekly schedule used by shelters when reviewing claims."
+            action={
+              <Link
+                to="/profile"
+                className="rounded-xl border border-[var(--wh-border-ice)] bg-white px-3.5 py-2 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-50"
+              >
+                Edit Contact &amp; Full Profile →
+              </Link>
+            }
+          />
+
+          <form onSubmit={handleSaveAvailability} className="space-y-6">
+            {/* Group 1: Availability & Schedule */}
+            <div className="rounded-2xl border border-[var(--wh-border-ice)]/80 bg-white/75 p-4 sm:p-5 space-y-4">
+              <div>
+                <h3 className="font-winter-display text-sm font-extrabold text-[var(--wh-ink-primary)]">
+                  1. Dispatch Availability &amp; Schedule
+                </h3>
+                <p className="text-[11px] text-[var(--wh-ink-secondary)]">
+                  Controls whether you can submit new pickup claims (up to {metrics.maxAssignments || 3} active tasks).
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FilterField label="Availability Status" htmlFor="vol-avail-status">
+                  <select
+                    id="vol-avail-status"
+                    value={availForm.volunteerAvailabilityStatus}
+                    onChange={(e) =>
+                      setAvailForm({ ...availForm, volunteerAvailabilityStatus: e.target.value })
+                    }
+                    className="h-9 w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 text-xs font-semibold"
+                  >
+                    <option value="AVAILABLE">AVAILABLE — Open for Pickups</option>
+                    <option value="BUSY">BUSY — Limited Capacity</option>
+                    <option value="UNAVAILABLE">UNAVAILABLE — Paused</option>
+                  </select>
+                  <p className="mt-1 text-[11px] text-[var(--wh-ink-muted)]">
+                    Set to Unavailable to pause incoming shelter pickup eligibility.
+                  </p>
+                </FilterField>
+
+                <FilterField label="Schedule Availability" htmlFor="vol-avail-window">
+                  <input
+                    id="vol-avail-window"
+                    type="text"
+                    value={availForm.availability}
+                    onChange={(e) => setAvailForm({ ...availForm, availability: e.target.value })}
+                    placeholder="e.g. Weekends 9 AM–5 PM, Weekday Evenings"
+                    className="h-9 w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 text-xs"
+                  />
+                  <p className="mt-1 text-[11px] text-[var(--wh-ink-muted)]">
+                    Preferred days and time windows for donor pickups.
+                  </p>
+                </FilterField>
+              </div>
+            </div>
+
+            {/* Group 2: Transport, Capacity & Skills */}
+            <div className="rounded-2xl border border-[var(--wh-border-ice)]/80 bg-white/75 p-4 sm:p-5 space-y-4">
+              <div>
+                <h3 className="font-winter-display text-sm font-extrabold text-[var(--wh-ink-primary)]">
+                  2. Transport, Carrying Capacity &amp; Relief Skills
+                </h3>
+                <p className="text-[11px] text-[var(--wh-ink-secondary)]">
+                  Helps NGOs compare applicant suitability before approving pickup claims.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FilterField label="Transport Type" htmlFor="vol-transport-type">
+                  <input
+                    id="vol-transport-type"
+                    type="text"
+                    value={availForm.transportType}
+                    onChange={(e) => setAvailForm({ ...availForm, transportType: e.target.value })}
+                    placeholder="Car, SUV, Van, Motorbike..."
+                    className="h-9 w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 text-xs"
+                  />
+                </FilterField>
+
+                <FilterField label="Carrying Capacity" htmlFor="vol-carrying-cap">
+                  <input
+                    id="vol-carrying-cap"
+                    type="text"
+                    value={availForm.carryingCapacity}
+                    onChange={(e) =>
+                      setAvailForm({ ...availForm, carryingCapacity: e.target.value })
+                    }
+                    placeholder="e.g. 25 kg / 20 heavy blankets"
+                    className="h-9 w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 text-xs"
+                  />
+                </FilterField>
+
+                <FilterField label="Transport Notes" htmlFor="vol-transport-notes">
+                  <input
+                    id="vol-transport-notes"
+                    type="text"
+                    value={availForm.transportAvailability}
+                    onChange={(e) =>
+                      setAvailForm({ ...availForm, transportAvailability: e.target.value })
+                    }
+                    placeholder="e.g. Hatchback with folding rear seats"
+                    className="h-9 w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 text-xs"
+                  />
+                </FilterField>
+
+                <FilterField label="Skills" htmlFor="vol-skills">
+                  <input
+                    id="vol-skills"
+                    type="text"
+                    value={availForm.skills}
+                    onChange={(e) => setAvailForm({ ...availForm, skills: e.target.value })}
+                    placeholder="e.g. Heavy lifting, Sorting, Route coordination"
+                    className="h-9 w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 text-xs"
+                  />
+                </FilterField>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--wh-border-ice)]/60 pt-4">
               <p className="text-xs text-[var(--wh-ink-secondary)]">
-                Update your availability status and vehicle details directly via backend controls.
+                Updates apply immediately to future pickup claims and volunteer directory searches.
               </p>
+              <button
+                type="submit"
+                disabled={busyId === 'vol-avail'}
+                className="wh-btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-semibold disabled:opacity-60"
+              >
+                {busyId === 'vol-avail' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                Save Availability
+              </button>
             </div>
-            <Link
-              to="/profile"
-              className="rounded-xl border border-[var(--wh-border-ice)] bg-white px-3.5 py-2 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-50"
-            >
-              Edit Contact &amp; Full Profile →
-            </Link>
-          </div>
-
-          <form onSubmit={handleSaveAvailability} className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label className="font-winter-mono mb-1 block text-[10.5px] font-bold uppercase text-slate-600">
-                  Availability Status
-                </label>
-                <select
-                  value={availForm.volunteerAvailabilityStatus}
-                  onChange={(e) =>
-                    setAvailForm({ ...availForm, volunteerAvailabilityStatus: e.target.value })
-                  }
-                  className="w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs font-semibold"
-                >
-                  <option value="AVAILABLE">AVAILABLE — Open for Pickups</option>
-                  <option value="BUSY">BUSY — Limited Capacity</option>
-                  <option value="UNAVAILABLE">UNAVAILABLE — Paused</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-winter-mono mb-1 block text-[10.5px] font-bold uppercase text-slate-600">
-                  Transport Type
-                </label>
-                <input
-                  type="text"
-                  value={availForm.transportType}
-                  onChange={(e) => setAvailForm({ ...availForm, transportType: e.target.value })}
-                  placeholder="Car, Van, Bike..."
-                  className="w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="font-winter-mono mb-1 block text-[10.5px] font-bold uppercase text-slate-600">
-                  Carrying Capacity
-                </label>
-                <input
-                  type="text"
-                  value={availForm.carryingCapacity}
-                  onChange={(e) =>
-                    setAvailForm({ ...availForm, carryingCapacity: e.target.value })
-                  }
-                  placeholder="e.g. 25 kg / 15 blankets"
-                  className="w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label className="font-winter-mono mb-1 block text-[10.5px] font-bold uppercase text-slate-600">
-                  Schedule Availability
-                </label>
-                <input
-                  type="text"
-                  value={availForm.availability}
-                  onChange={(e) => setAvailForm({ ...availForm, availability: e.target.value })}
-                  placeholder="Weekends, Evenings..."
-                  className="w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="font-winter-mono mb-1 block text-[10.5px] font-bold uppercase text-slate-600">
-                  Transport Notes
-                </label>
-                <input
-                  type="text"
-                  value={availForm.transportAvailability}
-                  onChange={(e) =>
-                    setAvailForm({ ...availForm, transportAvailability: e.target.value })
-                  }
-                  placeholder="Hatchback with folding seats..."
-                  className="w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="font-winter-mono mb-1 block text-[10.5px] font-bold uppercase text-slate-600">
-                  Skills
-                </label>
-                <input
-                  type="text"
-                  value={availForm.skills}
-                  onChange={(e) => setAvailForm({ ...availForm, skills: e.target.value })}
-                  placeholder="Sorting, Heavy lifting..."
-                  className="w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={busyId === 'vol-avail'}
-              className="wh-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-60"
-            >
-              {busyId === 'vol-avail' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              Save Availability
-            </button>
           </form>
-        </section>
+        </InformationCard>
       )}
 
       {/* Assignment Detail Modal */}

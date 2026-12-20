@@ -5,17 +5,23 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
+  MapPin,
+  Package,
+  ShieldCheck,
   Truck,
+  User,
+  UserCheck,
   Users,
   XCircle,
 } from 'lucide-react'
-
-function badgeStyle(status) {
-  if (status === 'COMPLETED') return 'bg-emerald-100 text-emerald-800'
-  if (status === 'CANCELLED' || status === 'REJECTED') return 'bg-rose-100 text-rose-800'
-  if (status === 'DELAYED' || status === 'REASSIGNMENT_REQUIRED') return 'bg-amber-100 text-amber-800'
-  return 'bg-blue-100 text-blue-800'
-}
+import {
+  DataField,
+  EmptyState,
+  InformationCard,
+  LoadingState,
+  SectionHeader,
+  StatusBadge,
+} from '../ui/UiPrimitives'
 
 export function NgoAcceptedDonationsPanel({
   allocations = [],
@@ -46,37 +52,36 @@ export function NgoAcceptedDonationsPanel({
 
   const [excessDecisionById, setExcessDecisionById] = useState({})
   const [excessNotesById, setExcessNotesById] = useState({})
+  const [confirmedQtyById, setConfirmedQtyById] = useState({})
 
   return (
-    <section data-snow className="wh-glass-strong rounded-2xl p-5 sm:p-6 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <Truck className="h-4 w-4 text-[#1d4ed8]" />
-            <h2 className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)]">
-              My Accepted Donations &amp; Coordination
-            </h2>
-          </div>
-          <p className="mt-0.5 text-xs text-[var(--wh-ink-secondary)]">
-            Review volunteer claims, manage cancellation requests, resolve mid-route requirement excess, propose schedules, and confirm shelter receipt.
-          </p>
-        </div>
-        <span className="font-winter-mono rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-[#1d4ed8]">
-          {allocations.length} Allocations
-        </span>
-      </div>
+    <InformationCard className="space-y-5">
+      <SectionHeader
+        icon={Truck}
+        title="My Accepted Donations & Coordination"
+        subtitle="Review volunteer claims, manage cancellation requests, resolve mid-route requirement excess, propose schedules, and confirm shelter receipt."
+        badge={
+          <span className="font-winter-mono rounded-full bg-blue-50 px-3 py-1 text-[11px] font-bold text-[#1d4ed8]">
+            {allocations.length} Allocations
+          </span>
+        }
+      />
 
       {loading ? (
-        <div className="flex items-center gap-2 py-6 text-xs text-[var(--wh-ink-secondary)]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-          Loading accepted donations...
-        </div>
+        <LoadingState message="Loading accepted donations..." />
       ) : allocations.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-[var(--wh-border-ice)] bg-white/70 p-6 text-center text-xs text-[var(--wh-ink-secondary)]">
-          No accepted donations yet. Explore Donation Matches to accept items for your shelter.
-        </p>
+        <EmptyState
+          icon={Truck}
+          title="No accepted donations yet"
+          description="Explore Donation Matches or Available Donations to accept winter supplies for your shelter."
+        />
       ) : (
-        <div className="space-y-4">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Accepted donations coordination list"
+          className="wh-scrollable-list wh-thin-scrollbar space-y-4"
+        >
           {allocations.map((alloc) => {
             const isBusy = busyId === alloc.allocationId
             const pendingClaimCount = claims.filter(
@@ -123,65 +128,40 @@ export function NgoAcceptedDonationsPanel({
               'VOLUNTEER_ARRIVED',
             ].includes(alloc.status)
 
+            const acceptedQty = alloc.allocatedQty || alloc.requestedQty || 0
+            const verificationText = ['COLLECTED', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED'].includes(
+              alloc.status,
+            )
+              ? 'OTP Verified & Items Collected'
+              : alloc.otpState?.verified
+                ? 'OTP Verified — Awaiting Collection Confirmation'
+                : alloc.otpState?.requested
+                  ? 'OTP Requested by Volunteer (Sent to Donor)'
+                  : alloc.volunteerId
+                    ? 'Awaiting Volunteer Arrival & OTP Request'
+                    : 'Awaiting Volunteer Claim Approval'
+
             return (
               <div
                 key={alloc.allocationId}
-                className="rounded-2xl border border-[var(--wh-border-ice)] bg-white/90 p-4 space-y-3"
+                className="rounded-2xl border border-[var(--wh-border-ice)] bg-white/95 p-4 sm:p-5 space-y-3.5 shadow-[0_2px_10px_rgba(15,26,58,0.03)]"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
+                  <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-extrabold text-[var(--wh-ink-primary)]">
+                      <span className="font-winter-display text-sm font-extrabold text-[var(--wh-ink-primary)]">
                         {alloc.donationTitle}
                       </span>
-                      <span
-                        className={`font-winter-mono rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${badgeStyle(alloc.status)}`}
-                      >
-                        {alloc.status}
-                      </span>
+                      <StatusBadge status={alloc.status} />
                       {alloc.requirementId && (
                         <span className="font-winter-mono rounded bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
                           Linked Requirement
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-xs text-[var(--wh-ink-secondary)]">
-                      Donor: <strong>{alloc.donorName}</strong> · Quantity:{' '}
-                      <strong>
-                        {alloc.allocatedQty || alloc.requestedQty} {alloc.donationUnit}
-                      </strong>
-                      {alloc.city ? ` · ${alloc.city}` : ''}
-                      {alloc.createdAt
-                        ? ` · Accepted ${new Date(alloc.createdAt).toLocaleString()}`
-                        : ''}
-                    </p>
-                    {alloc.pickupAddress && (
-                      <p className="mt-0.5 text-xs font-medium text-emerald-900">
-                        Pickup Location: {alloc.pickupAddress}
-                        {alloc.donorPhone ? ` · Phone: ${alloc.donorPhone}` : ''}
-                      </p>
-                    )}
-                    {alloc.volunteerId && (
-                      <p className="text-xs text-slate-700">
-                        Assigned Volunteer: <strong>{alloc.volunteerName}</strong>
-                        {alloc.volunteerVehicle ? ` (${alloc.volunteerVehicle})` : ''}
-                        {alloc.volunteerPhone ? ` · ${alloc.volunteerPhone}` : ''}
-                      </p>
-                    )}
-                    {alloc.pickupDate && (
-                      <p className="text-xs text-slate-700">
-                        Schedule: <strong>{alloc.pickupDate}</strong> ({alloc.pickupTimeWindow}) ·{' '}
-                        {alloc.scheduleStatus}
-                      </p>
-                    )}
-                    {alloc.delayReason && (
-                      <p className="text-xs font-semibold text-amber-800">
-                        Delay Note: {alloc.delayReason}
-                      </p>
-                    )}
-                    {alloc.requirementReviewFlag && alloc.requirementChangeNote && (
-                      <p className="mt-1 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">
-                        Requirement Review Flag: {alloc.requirementChangeNote}
+                    {alloc.createdAt && (
+                      <p className="text-[11px] text-[var(--wh-ink-muted)]">
+                        Accepted {new Date(alloc.createdAt).toLocaleString()}
                       </p>
                     )}
                   </div>
@@ -189,11 +169,81 @@ export function NgoAcceptedDonationsPanel({
                   <button
                     type="button"
                     onClick={() => onViewTracking(alloc.donationId)}
-                    className="font-winter-mono rounded-lg border border-[var(--wh-border-ice)] bg-white px-2.5 py-1 text-[10.5px] font-semibold text-[#1d4ed8] hover:bg-blue-50"
+                    className="font-winter-mono rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-1.5 text-[10.5px] font-semibold text-[#1d4ed8] hover:bg-blue-50"
                   >
                     Live Timeline
                   </button>
                 </div>
+
+                {/* Structured Coordination Details Grid */}
+                <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  <DataField
+                    icon={Package}
+                    label="Allocation Quantities"
+                    value={`Accepted: ${acceptedQty} ${alloc.donationUnit}`}
+                    hint={
+                      alloc.status === 'COMPLETED'
+                        ? `Delivered: ${alloc.deliveredQty ?? acceptedQty} ${alloc.donationUnit}${
+                            Number(alloc.originalDonationQty || 0) > acceptedQty
+                              ? ` (from ${alloc.originalDonationQty} donated)`
+                              : ''
+                          }`
+                        : ['COLLECTED', 'IN_TRANSIT', 'DELIVERED'].includes(alloc.status)
+                          ? `Collected: ${alloc.collectedQty || acceptedQty} ${alloc.donationUnit}`
+                          : Number(alloc.originalDonationQty || 0) > acceptedQty
+                            ? `From ${alloc.originalDonationQty} ${alloc.donationUnit} donated`
+                            : undefined
+                    }
+                  />
+                  <DataField
+                    icon={User}
+                    label="Donor"
+                    value={alloc.donorName || 'Verified Donor'}
+                    hint={alloc.donorPhone ? `Phone: ${alloc.donorPhone}` : alloc.city || undefined}
+                  />
+                  <DataField
+                    icon={MapPin}
+                    label="Pickup Location"
+                    value={alloc.pickupAddress || alloc.city || '—'}
+                    hint={alloc.city && alloc.pickupAddress ? alloc.city : undefined}
+                  />
+                  <DataField
+                    icon={UserCheck}
+                    label={`Assigned Volunteer (${alloc.assignmentStatus || 'UNASSIGNED'})`}
+                    value={alloc.volunteerId ? alloc.volunteerName : 'Not assigned yet'}
+                    hint={
+                      alloc.volunteerId
+                        ? [alloc.volunteerVehicle, alloc.volunteerPhone].filter(Boolean).join(' · ')
+                        : 'Pending claim approval'
+                    }
+                  />
+                  <DataField
+                    icon={Calendar}
+                    label="Pickup Schedule"
+                    value={
+                      alloc.pickupDate
+                        ? `${alloc.pickupDate} (${alloc.pickupTimeWindow})`
+                        : 'Not scheduled yet'
+                    }
+                    hint={`Schedule status: ${alloc.scheduleStatus || 'NOT_SCHEDULED'}`}
+                  />
+                  <DataField
+                    icon={ShieldCheck}
+                    label="Verification & Collection"
+                    value={verificationText}
+                  />
+                </dl>
+
+                {alloc.delayReason && (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                    <strong>Delay Note:</strong> {alloc.delayReason}
+                  </p>
+                )}
+                {alloc.requirementReviewFlag && alloc.requirementChangeNote && (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                    Requirement Review Flag: {alloc.requirementChangeNote}
+                  </p>
+                )}
 
                 {/* Volunteer Claims Status Row (No direct non-claim assignment) */}
                 {awaitClaims && (
@@ -394,19 +444,46 @@ export function NgoAcceptedDonationsPanel({
                   )}
 
                   {alloc.status === 'DELIVERED' && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onCompleteReceipt(alloc.allocationId)}
-                      className="wh-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      )}
-                      Confirm Shelter Receipt &amp; Complete
-                    </button>
+                    <div className="inline-flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+                        <span className="font-winter-mono text-[10px] uppercase">Received Qty</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={Number(alloc.allocatedQty || alloc.requestedQty || 1)}
+                          value={
+                            confirmedQtyById[alloc.allocationId] ??
+                            Number(alloc.allocatedQty || alloc.requestedQty || 1)
+                          }
+                          onChange={(e) =>
+                            setConfirmedQtyById((prev) => ({
+                              ...prev,
+                              [alloc.allocationId]: e.target.value,
+                            }))
+                          }
+                          className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          onCompleteReceipt(
+                            alloc.allocationId,
+                            confirmedQtyById[alloc.allocationId] ??
+                              Number(alloc.allocatedQty || alloc.requestedQty || 1),
+                          )
+                        }
+                        className="wh-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        Confirm Shelter Receipt &amp; Complete
+                      </button>
+                    </div>
                   )}
 
                   {canCancel && (
@@ -553,6 +630,6 @@ export function NgoAcceptedDonationsPanel({
           })}
         </div>
       )}
-    </section>
+    </InformationCard>
   )
 }

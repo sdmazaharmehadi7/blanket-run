@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../../auth/useAuth'
 import { DashboardShell } from '../../components/dashboard/DashboardShell'
+import { LoadingState } from '../../components/ui/UiPrimitives'
 
 export function PendingVerification() {
   const {
@@ -73,13 +74,7 @@ export function PendingVerification() {
         title="Loading Verification Status"
         subtitle="Fetching your organization profile..."
       >
-        <div
-          data-snow
-          className="wh-glass-card flex max-w-2xl items-center gap-3 rounded-2xl p-6 text-sm text-[var(--wh-ink-secondary)]"
-        >
-          <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-          <span>Loading organization verification status...</span>
-        </div>
+        <LoadingState message="Loading organization verification status..." />
       </DashboardShell>
     )
   }

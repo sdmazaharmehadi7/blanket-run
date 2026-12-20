@@ -1,88 +1,89 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import {
-  AlertCircle,
   Ban,
+  Building2,
+  Calendar,
   Edit3,
   Eye,
   Loader2,
   MapPin,
   Package,
   Plus,
+  Truck,
   X,
 } from 'lucide-react'
-import { fetchDonationTracking } from '../../api/allocationsApi'
+import { fetchMyAllocations } from '../../api/allocationsApi'
 import { cancelDonation, fetchDonorDonations } from '../../api/donationsApi'
 import { useAuth } from '../../auth/useAuth'
 import { DashboardShell } from '../../components/dashboard/DashboardShell'
 import { DonationForm } from '../../components/donations/DonationForm'
-import { DonationTrackingTimeline } from '../../components/donations/DonationTrackingTimeline'
-
-function statusBadge(status) {
-  if (status === 'AVAILABLE') return 'bg-emerald-100 text-emerald-800'
-  if (status === 'ALLOCATED') return 'bg-sky-100 text-sky-800'
-  if (status === 'COMPLETED') return 'bg-indigo-100 text-indigo-800'
-  return 'bg-slate-200 text-slate-700'
-}
+import {
+  DataField,
+  EmptyState,
+  ErrorState,
+  InformationCard,
+  LoadingState,
+  SectionHeader,
+  StatusBadge,
+} from '../../components/ui/UiPrimitives'
+import { invalidateAfterDonationChange } from '../../query/cacheInvalidation'
+import { CACHE_POLICIES, queryKeys } from '../../query/queryClient'
+import { useAuthCacheScope } from '../../query/useQueryScope'
 
 export function MyDonationsPage({ initialCreate = false }) {
   const { profile } = useAuth()
-  const [donations, setDonations] = useState([])
-  const [nextToken, setNextToken] = useState(null)
-  const [isLoading, setIsLoading] = useState(true)
+  const qc = useQueryClient()
+  const { userId, enabled } = useAuthCacheScope()
+
+  const [extraDonations, setExtraDonations] = useState([])
+  const [extraToken, setExtraToken] = useState(undefined)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
-  const [error, setError] = useState('')
+  const [actionError, setActionError] = useState('')
   const [busyId, setBusyId] = useState('')
 
   const [showCreate, setShowCreate] = useState(initialCreate)
   const [editing, setEditing] = useState(null)
   const [viewing, setViewing] = useState(null)
-  const [trackingModal, setTrackingModal] = useState(null)
-  const [trackingLoading, setTrackingLoading] = useState(false)
+
+  const donQuery = useQuery({
+    queryKey: queryKeys.donorDonations(userId, { limit: 20 }),
+    queryFn: () => fetchDonorDonations({ limit: 20 }),
+    enabled,
+    staleTime: CACHE_POLICIES.MEDIUM,
+  })
+
+  const allocQuery = useQuery({
+    queryKey: queryKeys.donorAllocations(userId),
+    queryFn: () => fetchMyAllocations(),
+    enabled,
+    staleTime: CACHE_POLICIES.OPERATIONAL,
+  })
+
+  const baseDonations = donQuery.data?.donations || []
+  const donations = extraDonations.length > 0 ? [...baseDonations, ...extraDonations] : baseDonations
+  const nextToken = extraToken !== undefined ? extraToken : (donQuery.data?.nextToken || null)
+  const allocations = allocQuery.data?.allocations || []
+  const isLoading = donQuery.isPending && !donQuery.data
+  const error = actionError || (donQuery.error?.message || '')
 
   const reload = async () => {
-    setIsLoading(true)
-    setError('')
-    try {
-      const data = await fetchDonorDonations({ limit: 10 })
-      setDonations(data.donations || [])
-      setNextToken(data.nextToken || null)
-    } catch (err) {
-      setError(err?.message || 'Unable to load donations.')
-    } finally {
-      setIsLoading(false)
-    }
+    setActionError('')
+    setExtraDonations([])
+    setExtraToken(undefined)
+    await Promise.all([donQuery.refetch(), allocQuery.refetch()])
   }
-
-  useEffect(() => {
-    let active = true
-    fetchDonorDonations({ limit: 10 })
-      .then((data) => {
-        if (!active) return
-        setDonations(data.donations || [])
-        setNextToken(data.nextToken || null)
-        setError('')
-      })
-      .catch((err) => {
-        if (!active) return
-        setError(err?.message || 'Unable to load donations.')
-      })
-      .finally(() => {
-        if (active) setIsLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [])
 
   const handleLoadMore = async () => {
     if (!nextToken || isLoadingMore) return
     setIsLoadingMore(true)
     try {
-      const data = await fetchDonorDonations({ limit: 10, nextToken })
-      setDonations((prev) => [...prev, ...(data.donations || [])])
-      setNextToken(data.nextToken || null)
+      const data = await fetchDonorDonations({ limit: 20, nextToken })
+      setExtraDonations((prev) => [...prev, ...(data.donations || [])])
+      setExtraToken(data.nextToken || null)
     } catch (err) {
-      setError(err?.message || 'Unable to load more donations.')
+      setActionError(err?.message || 'Unable to load more donations.')
     } finally {
       setIsLoadingMore(false)
     }
@@ -90,15 +91,16 @@ export function MyDonationsPage({ initialCreate = false }) {
 
   const handleCancelDonation = async (item) => {
     setBusyId(item.donationId)
-    setError('')
+    setActionError('')
     try {
       const updated = await cancelDonation(item.donationId)
-      setDonations((prev) =>
+      setExtraDonations((prev) =>
         prev.map((d) => (d.donationId === updated.donationId ? updated : d)),
       )
       if (viewing?.donationId === updated.donationId) setViewing(updated)
+      await invalidateAfterDonationChange(qc, userId, item.donationId)
     } catch (err) {
-      setError(err?.message || 'Unable to cancel donation.')
+      setActionError(err?.message || 'Unable to cancel donation.')
     } finally {
       setBusyId('')
     }
@@ -123,157 +125,188 @@ export function MyDonationsPage({ initialCreate = false }) {
         </button>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="mb-4 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
-        >
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
+      <div className="mb-4">
+        <ErrorState message={error} onRetry={reload} />
+      </div>
 
       {(showCreate || editing) && (
-        <div
-          data-snow
-          className="wh-glass-strong mb-6 rounded-2xl p-6"
-        >
-          <h2 className="font-winter-display mb-4 text-lg font-extrabold text-[var(--wh-ink-primary)]">
-            {editing ? `Edit: ${editing.title}` : 'Create Winter Donation'}
-          </h2>
-          <DonationForm
-            key={editing?.donationId || 'create'}
-            initialDonation={editing}
-            profile={profile}
-            onCancel={() => {
-              setShowCreate(false)
-              setEditing(null)
-            }}
-            onSuccess={() => {
-              setShowCreate(false)
-              setEditing(null)
-              reload()
-            }}
+        <InformationCard className="mb-6">
+          <SectionHeader
+            icon={editing ? Edit3 : Plus}
+            title={editing ? `Edit: ${editing.title}` : 'Create Winter Donation'}
+            subtitle="Provide clear quantities, condition, and pickup timing for nearby shelters."
           />
-        </div>
+          <div className="mt-4">
+            <DonationForm
+              key={editing?.donationId || 'create'}
+              initialDonation={editing}
+              profile={profile}
+              onCancel={() => {
+                setShowCreate(false)
+                setEditing(null)
+              }}
+              onSuccess={() => {
+                const editedId = editing?.donationId || ''
+                setShowCreate(false)
+                setEditing(null)
+                invalidateAfterDonationChange(qc, userId, editedId)
+              }}
+            />
+          </div>
+        </InformationCard>
       )}
 
       {isLoading ? (
-        <div
-          data-snow
-          className="wh-glass-card flex items-center gap-3 rounded-2xl p-6 text-sm text-[var(--wh-ink-secondary)]"
-        >
-          <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-          <span>Loading your donations...</span>
-        </div>
+        <LoadingState message="Loading your donations..." />
       ) : donations.length === 0 ? (
-        <div
-          data-snow
-          className="wh-glass-card rounded-2xl p-8 text-center"
-        >
-          <Package className="mx-auto h-8 w-8 text-[#1d4ed8]" />
-          <h2 className="font-winter-display mt-3 text-base font-extrabold text-[var(--wh-ink-primary)]">
-            No donations listed yet
-          </h2>
-          <p className="mt-1 text-xs text-[var(--wh-ink-secondary)]">
-            Create your first blanket, jacket, or winter clothing donation to
-            get started.
-          </p>
-        </div>
+        <EmptyState
+          icon={Package}
+          title="No donations listed yet"
+          description="Create your first blanket, jacket, or winter clothing donation to get started."
+          action={
+            <button
+              type="button"
+              onClick={() => setShowCreate(true)}
+              className="wh-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New donation
+            </button>
+          }
+        />
       ) : (
-        <div className="space-y-3">
-          {donations.map((item) => {
-            const isAvailable = item.status === 'AVAILABLE'
-            const isBusy = busyId === item.donationId
-            return (
-              <div
-                key={item.donationId}
-                data-snow
-                className="wh-glass-strong flex flex-wrap items-center justify-between gap-4 rounded-2xl p-4 sm:p-5"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-winter-mono rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-[#1d4ed8] uppercase">
-                      {item.category}
-                    </span>
-                    <span
-                      className={`font-winter-mono rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${statusBadge(item.status)}`}
-                    >
-                      {item.status}
-                    </span>
-                  </div>
-                  <h3 className="font-winter-display truncate text-base font-extrabold text-[var(--wh-ink-primary)]">
-                    {item.title}
-                  </h3>
-                  <p className="text-xs text-[var(--wh-ink-secondary)]">
-                    {item.quantity} {item.unit} · {item.condition} ·{' '}
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin className="h-3 w-3 text-[#1d4ed8]" />
-                      {item.city}
-                    </span>
-                  </p>
-                </div>
+        <>
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Donor donations list"
+            className="wh-scrollable-list wh-thin-scrollbar space-y-4"
+          >
+            {donations.map((item) => {
+              const isAvailable = item.status === 'AVAILABLE'
+              const isBusy = busyId === item.donationId
+              const itemAllocs = allocations.filter(
+                (a) => a.donationId === item.donationId && a.status !== 'REJECTED',
+              )
+              const ngoNames = [...new Set(itemAllocs.map((a) => a.ngoName).filter(Boolean))]
+              return (
+                <div
+                  key={item.donationId}
+                  data-snow
+                  className="wh-glass-strong rounded-2xl p-4 sm:p-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-winter-mono rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-[#1d4ed8] uppercase">
+                          {item.category}
+                        </span>
+                        <StatusBadge status={item.status} />
+                        <span className="font-winter-mono text-[10.5px] text-[var(--wh-ink-muted)]">
+                          {item.condition}
+                        </span>
+                      </div>
+                      <h3 className="font-winter-display truncate text-base font-extrabold text-[var(--wh-ink-primary)]">
+                        {item.title}
+                      </h3>
+                    </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setViewing(item)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-xs font-semibold text-[var(--wh-ink-primary)] hover:bg-white"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    Details
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setTrackingLoading(true)
-                      setTrackingModal({ loading: true })
-                      try {
-                        const data = await fetchDonationTracking(item.donationId)
-                        setTrackingModal(data)
-                      } catch (err) {
-                        setError(err?.message || 'Unable to load tracking timeline.')
-                        setTrackingModal(null)
-                      } finally {
-                        setTrackingLoading(false)
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/85 px-3 py-1.5 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-100"
-                  >
-                    Track
-                  </button>
-                  {isAvailable && (
-                    <>
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setShowCreate(false)
-                          setEditing(item)
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-xs font-semibold text-[var(--wh-ink-primary)] hover:bg-white"
+                        onClick={() => setViewing(item)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3 py-1.5 text-xs font-semibold text-[var(--wh-ink-primary)] hover:bg-white"
                       >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        Edit
+                        <Eye className="h-3.5 w-3.5" />
+                        Details
                       </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleCancelDonation(item)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
+                      <Link
+                        to={`/donor/tracking?donationId=${encodeURIComponent(item.donationId)}`}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-100"
                       >
-                        {isBusy ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Ban className="h-3.5 w-3.5" />
-                        )}
-                        Cancel
-                      </button>
-                    </>
-                  )}
+                        <Truck className="h-3.5 w-3.5" />
+                        View Tracking
+                      </Link>
+                      {isAvailable && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowCreate(false)
+                              setEditing(item)
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3 py-1.5 text-xs font-semibold text-[var(--wh-ink-primary)] hover:bg-white"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleCancelDonation(item)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Ban className="h-3.5 w-3.5" />
+                            )}
+                            Cancel
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setViewing(item)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3 py-1.5 text-xs font-semibold text-[var(--wh-ink-primary)] hover:bg-white"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Details
+                    </button>
+                    <Link
+                      to={`/donor/tracking?donationId=${encodeURIComponent(item.donationId)}#donation-tracking-timeline`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs font-semibold text-[#1d4ed8] hover:bg-blue-100"
+                    >
+                      <Truck className="h-3.5 w-3.5" />
+                      View Tracking
+                    </Link>
+                    {isAvailable && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCreate(false)
+                            setEditing(item)
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--wh-border-ice)] bg-white/90 px-3 py-1.5 text-xs font-semibold text-[var(--wh-ink-primary)] hover:bg-white"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleCancelDonation(item)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Ban className="h-3.5 w-3.5" />
+                          )}
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )
-          })}
+              )
+            })}
+          </div>
 
           {nextToken && (
             <div className="pt-2 text-center">
@@ -288,7 +321,7 @@ export function MyDonationsPage({ initialCreate = false }) {
               </button>
             </div>
           )}
-        </div>
+        </>
       )}
 
       {/* Detail Modal */}
@@ -330,11 +363,12 @@ export function MyDonationsPage({ initialCreate = false }) {
             <dl className="mt-4 grid grid-cols-2 gap-2.5 text-xs">
               <div className="rounded-xl border border-[var(--wh-border-ice)] bg-white/70 p-2.5">
                 <dt className="font-winter-mono text-[10px] text-[var(--wh-ink-muted)] uppercase">
-                  Quantity
+                  Quantities
                 </dt>
                 <dd className="mt-0.5 font-semibold">
-                  {viewing.quantity} {viewing.unit} (Available:{' '}
-                  {viewing.quantityAvailable})
+                  {viewing.quantity} {viewing.unit} donated · {viewing.quantityAvailable ?? 0}{' '}
+                  available · {viewing.quantityAllocated ?? 0} allocated ·{' '}
+                  {viewing.quantityDelivered ?? 0} delivered
                 </dd>
               </div>
               <div className="rounded-xl border border-[var(--wh-border-ice)] bg-white/70 p-2.5">
@@ -360,33 +394,6 @@ export function MyDonationsPage({ initialCreate = false }) {
                 </dd>
               </div>
             </dl>
-          </div>
-        </div>
-      )}
-      {/* Tracking Modal */}
-      {trackingModal && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-xs">
-          <div className="wh-glass-strong max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl p-6 shadow-2xl">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="font-winter-display text-lg font-extrabold text-[var(--wh-ink-primary)]">
-                Donation Lifecycle Tracking
-              </h2>
-              <button
-                type="button"
-                onClick={() => setTrackingModal(null)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-white/80"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {trackingLoading ? (
-              <div className="flex items-center gap-2 py-6 text-xs text-[var(--wh-ink-secondary)]">
-                <Loader2 className="h-4 w-4 animate-spin text-[#1d4ed8]" />
-                Loading timeline...
-              </div>
-            ) : (
-              <DonationTrackingTimeline tracking={trackingModal} />
-            )}
           </div>
         </div>
       )}
