@@ -503,7 +503,7 @@ export function DonorLifecyclePanel({
                         value={cancelReason}
                         onChange={(e) => setCancelReason(e.target.value)}
                         placeholder="Reason for cancelling pickup..."
-                        className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                        className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs sm:min-w-[200px] sm:flex-1"
                       />
                       <button
                         type="button"
@@ -555,7 +555,7 @@ export function DonorLifecyclePanel({
                 onChange={(e) => {
                   setSelectedDonationId(e.target.value)
                 }}
-                className="rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs font-semibold text-[var(--wh-ink-primary)]"
+                className="w-full max-w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs font-semibold text-[var(--wh-ink-primary)] sm:w-auto sm:max-w-[300px]"
               >
                 {donations.map((d) => (
                   <option key={d.donationId} value={d.donationId}>

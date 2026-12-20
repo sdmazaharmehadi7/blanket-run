@@ -51,18 +51,18 @@ export function BrandMark({ size = 'md' }) {
   const iconBox = size === 'sm' ? 'h-9 w-9 rounded-xl' : 'h-10 w-10 rounded-xl'
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
       <div
         data-snow
-        className={`${iconBox} wh-btn-primary relative flex items-center justify-center`}
+        className={`${iconBox} wh-btn-primary relative flex shrink-0 items-center justify-center`}
       >
         <HandHeart className="h-5 w-5 text-white" />
       </div>
-      <div className="leading-tight">
-        <div className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)] sm:text-lg">
+      <div className="min-w-0 leading-tight">
+        <div className="font-winter-display whitespace-nowrap text-sm font-extrabold text-[var(--wh-ink-primary)] sm:text-lg">
           Blanket Run
         </div>
-        <div className="font-winter-mono text-[10px] font-medium tracking-[0.18em] text-[var(--wh-ink-muted)] uppercase">
+        <div className="font-winter-mono truncate text-[9px] font-medium tracking-[0.14em] text-[var(--wh-ink-muted)] uppercase sm:text-[10px] sm:tracking-[0.18em]">
           Winter Relief Network
         </div>
       </div>
@@ -92,7 +92,7 @@ export function MissionShowcase() {
 
       {/* Huge Ultra-Bold Geometric Headline */}
       <div>
-        <h1 className="font-winter-display inline-block text-3xl leading-[1.06] font-black text-[var(--wh-ink-primary)] sm:text-4xl xl:text-[2.85rem]">
+        <h1 className="font-winter-display inline-block text-[1.7rem] leading-[1.08] font-black text-[var(--wh-ink-primary)] sm:text-4xl xl:text-[2.85rem]">
           One act of kindness.
           <span className="mt-1 block text-[#1d4ed8]">
             A warmer tomorrow.

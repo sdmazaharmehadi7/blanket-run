@@ -311,8 +311,8 @@ export function MyDonationsPage({ initialCreate = false }) {
 
       {/* Detail Modal */}
       {viewing && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-xs">
-          <div className="wh-glass-strong max-w-lg w-full rounded-2xl p-6 shadow-2xl">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 p-3 backdrop-blur-xs sm:p-4">
+          <div className="wh-glass-strong wh-thin-scrollbar max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl p-4 shadow-2xl sm:p-6">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="font-winter-mono text-[10px] font-semibold text-[#1d4ed8] uppercase">

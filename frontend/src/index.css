@@ -36,10 +36,12 @@
   --font-winter-sans: "Inter", system-ui, -apple-system, sans-serif;
 }
 
+html,
 body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  overflow-x: clip;
   font-family: var(--font-winter-sans);
   color: var(--wh-ink-primary);
   background: linear-gradient(180deg, var(--wh-bg-top) 0%, var(--wh-bg-mid) 48%, var(--wh-bg-bottom) 100%);
@@ -47,6 +49,11 @@ body {
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  min-width: 0;
+  overflow-x: clip;
 }
 
 .font-winter-display {

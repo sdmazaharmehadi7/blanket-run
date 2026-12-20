@@ -249,7 +249,7 @@ export function NgoVolunteerDiscoveryPanel({
                         value={rejectReason}
                         onChange={(e) => setRejectReason(e.target.value)}
                         placeholder="Optional reason for rejecting claim..."
-                        className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:min-w-[200px] sm:flex-1"
                       />
                       <button
                         type="submit"

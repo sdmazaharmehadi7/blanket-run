@@ -7,8 +7,8 @@ export function TopNav() {
   const { pathname } = useLocation()
 
   return (
-    <header className="relative z-20 mx-auto flex w-full max-w-[1320px] items-center justify-between gap-4 px-5 pt-3 pb-1 sm:px-8">
-      <div className="flex items-center gap-6">
+    <header className="relative z-20 mx-auto flex w-full max-w-[1320px] flex-wrap items-center justify-between gap-2 px-3.5 pt-3 pb-1 sm:gap-4 sm:px-8">
+      <div className="flex min-w-0 items-center gap-6">
         <Link to="/login" className="focus:outline-none">
           <BrandMark size="sm" />
         </Link>
@@ -46,13 +46,13 @@ export function TopNav() {
         </nav>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         <SnowControls />
         <Link
           to="/admin/login"
-          className="font-winter-mono inline-flex items-center gap-1.5 rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/30"
+          className="font-winter-mono inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-2.5 py-1 text-[10px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/30 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-[11px]"
         >
-          <ShieldCheck className="h-3 w-3 text-[#1d4ed8]" />
+          <ShieldCheck className="h-3 w-3 shrink-0 text-[#1d4ed8]" />
           Admin Login
         </Link>
       </div>

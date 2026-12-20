@@ -1236,11 +1236,11 @@ export function VolunteerDashboard({ section = 'overview' }) {
       {/* Assignment Detail Modal */}
       {detailModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-sm sm:p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="wh-glass-strong max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl p-6 shadow-2xl space-y-3">
+          <div className="wh-glass-strong max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl p-4 shadow-2xl space-y-3 sm:p-6">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-2">
                 <Truck className="h-4 w-4 text-[#1d4ed8]" />

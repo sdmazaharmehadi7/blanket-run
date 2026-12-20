@@ -54,7 +54,7 @@ export function NotificationBell() {
         type="button"
         onClick={handleToggle}
         aria-label="Notifications"
-        className="font-winter-mono relative inline-flex items-center gap-1.5 rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white"
+        className="font-winter-mono relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-2.5 py-1 text-[10px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-[11px]"
       >
         <Bell className="h-3.5 w-3.5 text-[#1d4ed8]" />
         <span className="hidden sm:inline">Alerts</span>
@@ -66,7 +66,7 @@ export function NotificationBell() {
       </button>
 
       {open && (
-        <div className="wh-glass-strong absolute right-0 z-50 mt-2 w-80 rounded-2xl border border-[var(--wh-border-ice)] p-4 shadow-xl sm:w-96">
+        <div className="wh-glass-strong fixed inset-x-3 top-16 z-50 max-h-[75dvh] overflow-y-auto rounded-2xl border border-[var(--wh-border-ice)] p-4 shadow-xl sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 sm:w-96">
           <div className="mb-3 flex items-center justify-between gap-2">
             <span className="font-winter-mono text-xs font-bold tracking-wider text-[var(--wh-ink-primary)] uppercase">
               Notifications ({unreadCount} unread)

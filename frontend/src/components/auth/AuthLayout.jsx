@@ -16,14 +16,14 @@ export function AuthLayout({ mode, title, subtitle, selectedRole, children }) {
     >
       <TopNav />
 
-      <div className="mx-auto grid w-full max-w-[1320px] flex-1 grid-cols-1 items-start gap-6 px-5 py-3 sm:px-8 lg:grid-cols-12 lg:items-center lg:gap-8 lg:py-4">
+      <div className="mx-auto grid w-full max-w-[1320px] flex-1 grid-cols-1 items-start gap-5 px-3.5 py-3 sm:px-8 lg:grid-cols-12 lg:items-center lg:gap-8 lg:py-4">
         {/* Left Side: Winter Hacks Light Icy-Sky Hero */}
-        <div className="lg:col-span-7">
+        <div className="order-2 lg:order-1 lg:col-span-7">
           <MissionShowcase />
         </div>
 
         {/* Right Side: Frosted Glass Authentication Card */}
-        <div className="lg:col-span-5">
+        <div className="order-1 lg:order-2 lg:col-span-5">
           <div
             data-snow
             className="wh-glass-strong relative mx-auto w-full max-w-[520px] rounded-2xl"
@@ -36,7 +36,7 @@ export function AuthLayout({ mode, title, subtitle, selectedRole, children }) {
 
             <div className="p-4 sm:p-6">
               {/* Dashed Mono Tag + Mode Tabs */}
-              <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <span className="font-winter-mono inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[var(--wh-border-ice)] bg-blue-50/80 px-2.5 py-1 text-[11px] font-semibold tracking-wider text-[#1e3a8a] uppercase">
                   ROLE · {roleMeta.label}
                 </span>

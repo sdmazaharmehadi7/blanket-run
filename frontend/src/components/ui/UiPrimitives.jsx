@@ -93,7 +93,11 @@ export function SectionHeader({ icon: Icon, title, subtitle, badge, action }) {
           )}
         </div>
       </div>
-      {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
+      {action && (
+        <div className="flex w-full max-w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
+          {action}
+        </div>
+      )}
     </div>
   )
 }
@@ -102,7 +106,7 @@ export function InformationCard({ children, className = '', snow = true }) {
   return (
     <section
       {...(snow ? { 'data-snow': '' } : {})}
-      className={`wh-glass-strong rounded-2xl p-5 sm:p-6 ${className}`}
+      className={`wh-glass-strong rounded-2xl p-4 sm:p-6 ${className}`}
     >
       {children}
     </section>
@@ -121,19 +125,19 @@ export function MetricStatCard({
   return (
     <div
       data-snow
-      className={`wh-glass-card flex flex-col justify-between rounded-2xl p-4 sm:p-5 ${className}`}
+      className={`wh-glass-card flex flex-col justify-between rounded-2xl p-3 sm:p-5 ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="font-winter-mono text-[10.5px] font-semibold tracking-wider text-[var(--wh-ink-muted)] uppercase">
+        <span className="font-winter-mono text-[10px] font-semibold tracking-wider text-[var(--wh-ink-muted)] uppercase sm:text-[10.5px]">
           {label}
         </span>
         {Icon && (
-          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#eff6ff] text-[#1d4ed8]">
-            <Icon className="h-4 w-4" />
+          <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[#eff6ff] text-[#1d4ed8] sm:h-8 sm:w-8">
+            <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </span>
         )}
       </div>
-      <div className={`font-winter-display mt-2 text-2xl font-black sm:text-3xl ${valueClassName}`}>
+      <div className={`font-winter-display mt-2 text-xl font-black sm:text-2xl lg:text-3xl ${valueClassName}`}>
         {loading ? '—' : value}
       </div>
       {helper && (
@@ -290,7 +294,7 @@ export function ConfirmActionModal({
       role="dialog"
       aria-modal="true"
     >
-      <div className="wh-glass-strong w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4">
+      <div className="wh-glass-strong max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl p-4 shadow-2xl space-y-4 sm:p-6">
         <div className="flex items-start justify-between gap-3">
           <h3 className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)]">
             {title}

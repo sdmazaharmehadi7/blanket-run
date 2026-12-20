@@ -58,14 +58,14 @@ export function AdminLogin() {
 
   return (
     <div className="relative z-10 flex min-h-screen flex-col">
-      <header className="mx-auto flex w-full max-w-[1320px] items-center justify-between gap-4 px-5 pt-4 pb-2 sm:px-8">
-        <Link to="/login">
+      <header className="mx-auto flex w-full max-w-[1320px] flex-wrap items-center justify-between gap-2.5 px-3.5 pt-4 pb-2 sm:gap-4 sm:px-8">
+        <Link to="/login" className="min-w-0">
           <BrandMark size="sm" />
         </Link>
         <SnowControls />
       </header>
 
-      <main className="mx-auto flex w-full max-w-[460px] flex-1 items-center px-5 py-8">
+      <main className="mx-auto flex w-full max-w-[460px] flex-1 items-center px-3.5 py-6 sm:px-5 sm:py-8">
         <div
           data-snow
           className="wh-glass-strong w-full rounded-2xl"

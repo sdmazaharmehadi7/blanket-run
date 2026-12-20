@@ -66,7 +66,7 @@ export function AcceptDonationModal({
       aria-modal="true"
       aria-labelledby="accept-donation-title"
     >
-      <div className="wh-glass-strong w-full max-w-lg rounded-2xl p-6 shadow-2xl">
+      <div className="wh-glass-strong max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl p-4 shadow-2xl sm:p-6">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-100 text-[#1d4ed8]">
@@ -108,7 +108,7 @@ export function AcceptDonationModal({
             >
               Quantity to Accept ({donation.unit || 'pieces'})
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 id="accept-qty"
                 type="number"
@@ -117,7 +117,7 @@ export function AcceptDonationModal({
                 value={quantity}
                 onChange={(e) => setQuantity(e.target.value)}
                 required
-                className="w-32 rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-sm font-semibold"
+                className="w-28 rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-sm font-semibold sm:w-32"
               />
               <button
                 type="button"
@@ -184,7 +184,7 @@ export function AcceptDonationModal({
             Immediate atomic reservation: once accepted, the quantity is reserved for your shelter right away and donor pickup details become available in Accepted Donations.
           </p>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={onClose}

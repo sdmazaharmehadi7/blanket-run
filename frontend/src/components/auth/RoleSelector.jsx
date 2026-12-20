@@ -35,7 +35,7 @@ export function RoleSelector({ selectedRole, onSelectRole }) {
                   : 'border-[var(--wh-border-ice)] bg-white/60 hover:bg-white/85'
               }`}
             >
-              <div className="flex w-full items-center justify-between">
+              <div className="flex shrink-0 items-center justify-between sm:w-full">
                 <span
                   className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
                     isActive
@@ -53,8 +53,15 @@ export function RoleSelector({ selectedRole, onSelectRole }) {
               </div>
 
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-bold text-[var(--wh-ink-primary)] sm:text-[13px]">
-                  {role.label}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--wh-ink-primary)] sm:text-[13px]">
+                    {role.label}
+                  </span>
+                  {isActive && (
+                    <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#1d4ed8] text-white sm:hidden">
+                      <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                    </span>
+                  )}
                 </div>
                 <p className="mt-0.5 text-[10.5px] leading-tight text-[var(--wh-ink-secondary)]">
                   {role.description}

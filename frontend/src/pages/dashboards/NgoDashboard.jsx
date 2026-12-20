@@ -807,7 +807,7 @@ export function NgoDashboard({ section = 'overview' }) {
                 onChange={(e) => {
                   setSelectedDonationId(e.target.value)
                 }}
-                className="rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs font-semibold"
+                className="w-full max-w-full rounded-xl border border-[var(--wh-border-ice)] bg-white px-3 py-2 text-xs font-semibold sm:w-auto sm:max-w-[300px]"
               >
                 {allocations.map((a) => (
                   <option key={a.allocationId} value={a.donationId}>

@@ -253,7 +253,7 @@ export function VolunteerAssignmentsPanel({
                             }))
                           }
                           placeholder="Enter 6-digit Donor OTP"
-                          className="w-48 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 font-winter-mono text-xs"
+                          className="w-full rounded-lg border border-indigo-300 bg-white px-3 py-1.5 font-winter-mono text-xs sm:w-48"
                         />
                         <button
                           type="submit"
@@ -379,7 +379,7 @@ export function VolunteerAssignmentsPanel({
                       value={delayReason}
                       onChange={(e) => setDelayReason(e.target.value)}
                       placeholder="Delay reason (traffic, timing)..."
-                      className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                      className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs sm:min-w-[200px] sm:flex-1"
                     />
                     <button
                       type="submit"
@@ -414,7 +414,7 @@ export function VolunteerAssignmentsPanel({
                       value={cancelReason}
                       onChange={(e) => setCancelReason(e.target.value)}
                       placeholder="Reason for pre-collection cancellation request..."
-                      className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                      className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs sm:min-w-[200px] sm:flex-1"
                     />
                     <button
                       type="submit"

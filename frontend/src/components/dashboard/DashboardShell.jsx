@@ -170,11 +170,16 @@ export function DashboardShell({ title, subtitle, children }) {
 
   useEffect(() => {
     if (!mobileOpen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const onKeyDown = (e) => {
       if (e.key === 'Escape') setMobileOpen(false)
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
   }, [mobileOpen])
 
   const handleLogout = async () => {
@@ -244,17 +249,17 @@ export function DashboardShell({ title, subtitle, children }) {
 
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="relative z-20 flex min-h-[60px] flex-wrap items-center justify-between gap-3 border-b border-white/70 bg-white/30 px-4 py-2.5 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3">
+        <header className="relative z-20 flex min-h-[60px] flex-wrap items-center justify-between gap-2 border-b border-white/70 bg-white/30 px-3 py-2 sm:gap-3 sm:px-6 sm:py-2.5 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation menu"
-              className="inline-flex rounded-xl border border-[var(--wh-border-ice)] bg-white p-2 text-[var(--wh-ink-primary)] hover:bg-blue-50 lg:hidden"
+              className="inline-flex shrink-0 rounded-xl border border-[var(--wh-border-ice)] bg-white p-2 text-[var(--wh-ink-primary)] hover:bg-blue-50 lg:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="lg:hidden">
+            <div className="min-w-0 lg:hidden">
               <BrandMark size="sm" />
             </div>
             <div className="hidden items-center gap-2 lg:flex">
@@ -267,7 +272,7 @@ export function DashboardShell({ title, subtitle, children }) {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5">
             {profile?.status === 'ACTIVE' && (
               <button
                 type="button"
@@ -279,7 +284,7 @@ export function DashboardShell({ title, subtitle, children }) {
                     ? `Last refreshed at ${lastRefreshedAt.toLocaleTimeString()}`
                     : 'Fetch latest dashboard data'
                 }
-                className="font-winter-mono inline-flex items-center gap-1.5 rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white disabled:opacity-60"
+                className="font-winter-mono inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--wh-border-ice)] bg-white/85 px-2.5 py-1 text-[10px] font-semibold tracking-wider text-[var(--wh-ink-primary)] uppercase shadow-xs transition-all hover:bg-white disabled:opacity-60 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-[11px]"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 text-[#1d4ed8] ${isManualRefreshing ? 'animate-spin' : ''}`}
@@ -297,7 +302,7 @@ export function DashboardShell({ title, subtitle, children }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-[1280px] flex-1 px-3 py-4 sm:px-6 sm:py-6 lg:px-8">
           {logoutError && (
             <div
               role="alert"
@@ -328,17 +333,17 @@ export function DashboardShell({ title, subtitle, children }) {
             </div>
           )}
 
-          <div data-snow className="wh-glass-strong mb-6 rounded-2xl">
+          <div data-snow className="wh-glass-strong mb-5 rounded-2xl sm:mb-6">
             <div
-              className={`font-winter-mono flex items-center justify-between gap-2 rounded-t-2xl px-5 py-2 text-[11px] font-semibold tracking-wider text-white uppercase ${
+              className={`font-winter-mono flex flex-wrap items-center justify-between gap-1.5 rounded-t-2xl px-3.5 py-2 text-[10.5px] font-semibold tracking-wider text-white uppercase sm:px-5 sm:text-[11px] ${
                 isPendingNgo ? 'bg-amber-600' : 'bg-[var(--wh-success-bg)]'
               }`}
             >
               <span className="inline-flex items-center gap-2">
                 {isPendingNgo ? (
-                  <ShieldAlert className="h-3.5 w-3.5" />
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                 ) : (
-                  <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
                 )}
                 <span>
                   {isPendingNgo
@@ -349,20 +354,20 @@ export function DashboardShell({ title, subtitle, children }) {
               <span>STATUS · {profile?.status || 'UNKNOWN'}</span>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:gap-4 sm:p-6">
+              <div className="min-w-0">
                 <div className="mb-2 flex flex-wrap items-center gap-2">
-                  <span className="font-winter-mono rounded-lg border border-dashed border-[var(--wh-border-ice)] bg-blue-50/80 px-2.5 py-1 text-[11px] font-semibold tracking-wider text-[#1e3a8a] uppercase">
+                  <span className="font-winter-mono rounded-lg border border-dashed border-[var(--wh-border-ice)] bg-blue-50/80 px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[#1e3a8a] uppercase sm:text-[11px]">
                     ROLE · {profile?.role}
                   </span>
-                  <span className="font-winter-mono rounded-lg border border-dashed border-[var(--wh-border-ice)] bg-white/75 px-2.5 py-1 text-[11px] text-[var(--wh-ink-secondary)]">
+                  <span className="font-winter-mono max-w-full break-all rounded-lg border border-dashed border-[var(--wh-border-ice)] bg-white/75 px-2.5 py-1 text-[10.5px] text-[var(--wh-ink-secondary)] sm:break-normal sm:text-[11px]">
                     {profile?.email}
                   </span>
                 </div>
-                <h1 className="font-winter-display text-2xl font-extrabold text-[var(--wh-ink-primary)] sm:text-3xl">
+                <h1 className="font-winter-display text-xl font-extrabold text-[var(--wh-ink-primary)] sm:text-2xl lg:text-3xl">
                   {title}
                 </h1>
-                <p className="mt-1 text-sm text-[var(--wh-ink-secondary)]">
+                <p className="mt-1 text-xs text-[var(--wh-ink-secondary)] sm:text-sm">
                   {subtitle}
                 </p>
               </div>

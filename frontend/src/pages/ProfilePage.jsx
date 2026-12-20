@@ -371,7 +371,7 @@ export function ProfilePage() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div
           data-snow
-          className="wh-glass-strong rounded-2xl p-6 lg:col-span-8"
+          className="wh-glass-strong rounded-2xl p-4 sm:p-6 lg:col-span-8"
         >
           <ProfileForm
             key={profile?.updatedAt || profile?.userId || 'init'}
@@ -383,7 +383,7 @@ export function ProfilePage() {
 
         <aside
           data-snow
-          className="wh-glass-card rounded-2xl p-6 lg:col-span-4"
+          className="wh-glass-card rounded-2xl p-4 sm:p-6 lg:col-span-4"
         >
           <h2 className="font-winter-display text-base font-extrabold text-[var(--wh-ink-primary)]">
             Trusted Identity
